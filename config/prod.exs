@@ -26,3 +26,6 @@ config :logger, level: :info
 
 # Runtime production configuration, including reading
 # of environment variables, is done on config/runtime.exs.
+
+# The primary refuses to boot without SVMM_ADMIN_PASSWORD when no admin user exists.
+config :svmm, require_admin_password: true

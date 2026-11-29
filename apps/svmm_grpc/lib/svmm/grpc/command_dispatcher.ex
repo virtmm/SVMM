@@ -9,7 +9,7 @@ defmodule Svmm.Grpc.CommandDispatcher do
 
   @name __MODULE__
 
-  defstruct streams: %{}, monitors: %{}, pending: %{}
+  defstruct streams: %{}, monitors: %{}
 
   # --- Client API ---
 
@@ -35,20 +35,14 @@ defmodule Svmm.Grpc.CommandDispatcher do
     GenServer.call(server, {:send_command, agent_id, cmd})
   end
 
-  @spec execute_command(String.t(), Command.t(), timeout(), GenServer.server()) ::
-          {:ok, map()} | {:error, term()}
-  def execute_command(agent_id, %Command{} = cmd, timeout \\ 10_000, server \\ @name) do
-    GenServer.call(server, {:execute_command, agent_id, cmd}, timeout)
-  end
-
-  @spec handle_response(map(), GenServer.server()) :: :ok
-  def handle_response(response, server \\ @name) do
-    GenServer.cast(server, {:handle_response, response})
-  end
-
   @spec connected?(String.t(), GenServer.server()) :: boolean()
   def connected?(agent_id, server \\ @name) do
     GenServer.call(server, {:connected?, agent_id})
+  end
+
+  @spec connected_count(GenServer.server()) :: non_neg_integer()
+  def connected_count(server \\ @name) do
+    GenServer.call(server, :connected_count)
   end
 
   # --- GenServer Callbacks ---
@@ -86,6 +80,10 @@ defmodule Svmm.Grpc.CommandDispatcher do
   end
 
   @impl true
+  def handle_call(:connected_count, _from, state) do
+    {:reply, map_size(state.streams), state}
+  end
+
   def handle_call({:connected?, agent_id}, _from, state) do
     connected = Map.has_key?(state.streams, agent_id)
     {:reply, connected, state}
@@ -101,41 +99,6 @@ defmodule Svmm.Grpc.CommandDispatcher do
         send(pid, {:push_command, cmd})
         {:reply, :ok, state}
     end
-  end
-
-  @impl true
-  def handle_call({:execute_command, agent_id, cmd}, from, state) do
-    case Map.get(state.streams, agent_id) do
-      nil ->
-        {:reply, {:error, :not_connected}, state}
-
-      {pid, _ref} ->
-        cmd_id = cmd.id || "cmd-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-        cmd_with_id = %{cmd | id: cmd_id}
-
-        send(pid, {:push_command, cmd_with_id})
-        pending = Map.put(state.pending, cmd_id, from)
-        {:noreply, %{state | pending: pending}}
-    end
-  end
-
-  @impl true
-  def handle_cast({:handle_response, response}, state) do
-    cmd_id = response.id
-
-    state =
-      case Map.pop(state.pending, cmd_id) do
-        {nil, _pending} ->
-          state
-
-        {from, pending} ->
-          GenServer.reply(from, {:ok, response})
-          %{state | pending: pending}
-      end
-
-    # Also broadcast command response to PubSub
-    Phoenix.PubSub.broadcast(Svmm.PubSub, "agents", {:command_response, response})
-    {:noreply, state}
   end
 
   @impl true

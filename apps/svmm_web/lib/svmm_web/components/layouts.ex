@@ -11,61 +11,68 @@ defmodule SvmmWeb.Layouts do
   # and other static content.
   embed_templates "layouts/*"
 
-  @doc """
-  Renders your app layout.
+  @nav [
+    {:server, "Server", "/"},
+    {:clusters, "Clusters", "/clusters"},
+    {:hosts, "Hosts", "/hosts"},
+    {:vms, "VMs", "/vms"}
+  ]
 
-  This function is typically invoked from every template,
-  and it often contains your application menu, sidebar,
-  or similar.
+  @doc """
+  Renders the app layout: top navigation, the logged-in user and the page content.
 
   ## Examples
 
-      <Layouts.app flash={@flash}>
+      <Layouts.app flash={@flash} current_user={@current_user} active={:hosts}>
         <h1>Content</h1>
       </Layouts.app>
 
   """
   attr :flash, :map, required: true, doc: "the map of flash messages"
-
-  attr :current_scope, :map,
-    default: nil,
-    doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
+  attr :current_user, :map, default: nil, doc: "the logged-in user (`%{username: ...}`)"
+  attr :active, :atom, default: nil, doc: "the active navigation entry"
 
   slot :inner_block, required: true
 
   def app(assigns) do
+    assigns = assign(assigns, :nav, @nav)
+
     ~H"""
-    <header class="navbar px-4 sm:px-6 lg:px-8">
-      <div class="flex-1">
-        <a href="/" class="flex-1 flex w-fit items-center gap-2">
-          <img src={~p"/images/logo.svg"} width="36" />
-          <span class="text-sm font-semibold">v{Application.spec(:phoenix, :vsn)}</span>
-        </a>
-      </div>
-      <div class="flex-none">
-        <ul class="flex flex-column px-1 space-x-4 items-center">
-          <li>
-            <a href="https://phoenixframework.org/" class="btn btn-ghost">Website</a>
-          </li>
-          <li>
-            <a href="https://github.com/phoenixframework/phoenix" class="btn btn-ghost">GitHub</a>
-          </li>
-          <li>
-            <.theme_toggle />
-          </li>
-          <li>
-            <a href="https://phoenix.hexdocs.pm/overview.html" class="btn btn-primary">
-              Get Started <span aria-hidden="true">&rarr;</span>
-            </a>
-          </li>
-        </ul>
+    <header class="border-b border-base-300 bg-base-100">
+      <div class="mx-auto flex max-w-7xl items-center gap-6 px-4 py-3 sm:px-6 lg:px-8">
+        <.link navigate={~p"/"} class="text-base font-semibold tracking-tight">SVMM</.link>
+        <nav class="flex flex-1 items-center gap-1" aria-label="Main">
+          <.link
+            :for={{key, label, path} <- @nav}
+            navigate={path}
+            id={"nav-#{key}"}
+            aria-current={if @active == key, do: "page"}
+            class={[
+              "rounded-md px-3 py-1.5 text-sm font-medium transition",
+              @active == key && "bg-base-200 text-base-content",
+              @active != key && "text-base-content/60 hover:bg-base-200 hover:text-base-content"
+            ]}
+          >
+            {label}
+          </.link>
+        </nav>
+        <div :if={@current_user} class="flex items-center gap-3 text-sm">
+          <span class="text-base-content/60" id="current-user">{@current_user.username}</span>
+          <.link
+            href={~p"/logout"}
+            method="delete"
+            id="logout"
+            class="rounded-md px-2 py-1 text-base-content/60 hover:bg-base-200"
+          >
+            Log out
+          </.link>
+        </div>
+        <.theme_toggle />
       </div>
     </header>
 
-    <main class="px-4 py-20 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-2xl space-y-4">
-        {render_slot(@inner_block)}
-      </div>
+    <main class="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      {render_slot(@inner_block)}
     </main>
 
     <.flash_group flash={@flash} />

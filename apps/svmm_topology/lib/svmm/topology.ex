@@ -1,0 +1,333 @@
+defmodule Svmm.Topology do
+  @moduledoc """
+  The persistent topology of what SVMM manages, stored in EKV.
+
+  This is the information worth recovering when SVMM goes down and comes back:
+  which clusters exist, which hosts (and their hardware) belong to which cluster,
+  which agent connections each host has, and which VMs are defined on them with
+  their libvirt XML.
+
+  It deliberately holds **no runtime information**: whether a host is alive, when
+  it was last seen and the power state of a VM change constantly, are rebuilt from
+  the agents after a restart, and live in the runtime layer of `:svmm`
+  (`Svmm.Agents.Registry`, `Svmm.Agents.VmStates`). Because of that, a VM write
+  that does not change the definition (for example only its power state) does not
+  touch EKV.
+
+  Model: `Cluster 1 -- 0..n Host 1 -- 1..2 Connection 1 -- 0..n VM`.
+
+  | EKV key | Value |
+  | --- | --- |
+  | `topology/clusters/<cluster_id>` | `%Svmm.Topology.Cluster{}` |
+  | `topology/hosts/<host_uuid>` | host: hardware, `cluster_id`, `first_seen` |
+  | `topology/connections/<agent_id>` | connection: `host_uuid`, `connection_type`, `user`, `agent_version` |
+  | `topology/vms/<agent_id>/<vm_uuid>` | VM definition: name, vCPUs, memory, raw `xml`, `updated_at` |
+
+  The EKV instance is started by the application that embeds this one; its name is
+  `config :svmm_topology, :ekv, name` (default `:svmm_cluster`). Every write
+  broadcasts `:topology_changed` on `topic/0` through `Svmm.Topology.PubSub`.
+  """
+
+  alias Svmm.Topology.Cluster
+
+  @clusters "topology/clusters/"
+  @hosts "topology/hosts/"
+  @connections "topology/connections/"
+  @vms "topology/vms/"
+  @topic "topology"
+
+  @type host :: map()
+  @type connection :: map()
+  @type vm :: map()
+
+  @doc "PubSub topic (on `Svmm.Topology.PubSub`) that receives `:topology_changed`."
+  @spec topic() :: String.t()
+  def topic, do: @topic
+
+  @doc "Subscribes the caller to topology changes."
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Svmm.Topology.PubSub, @topic)
+
+  # --- Clusters ---
+
+  @spec create_cluster(String.t()) :: {:ok, Cluster.t()} | {:error, :blank_name | :duplicate_name}
+  def create_cluster(name) do
+    with {:ok, name} <- validate_name(name, nil) do
+      cluster = %Cluster{id: new_id(), name: name, created_at: DateTime.utc_now()}
+      :ok = EKV.put(ekv(), @clusters <> cluster.id, cluster)
+      changed()
+      {:ok, cluster}
+    end
+  end
+
+  @spec rename_cluster(String.t(), String.t()) ::
+          {:ok, Cluster.t()} | {:error, :not_found | :blank_name | :duplicate_name}
+  def rename_cluster(id, name) do
+    with {:ok, cluster} <- fetch_cluster(id),
+         {:ok, name} <- validate_name(name, id) do
+      cluster = %{cluster | name: name}
+      :ok = EKV.put(ekv(), @clusters <> id, cluster)
+      changed()
+      {:ok, cluster}
+    end
+  end
+
+  @doc "Deletes a cluster. Refused while any host is assigned to it."
+  @spec delete_cluster(String.t()) :: :ok | {:error, :not_found | :not_empty}
+  def delete_cluster(id) do
+    with {:ok, _cluster} <- fetch_cluster(id) do
+      if Enum.any?(list_hosts(), &(&1.cluster_id == id)) do
+        {:error, :not_empty}
+      else
+        :ok = EKV.delete(ekv(), @clusters <> id)
+        changed()
+      end
+    end
+  end
+
+  @spec get_cluster(String.t()) :: Cluster.t() | nil
+  def get_cluster(id), do: EKV.get(ekv(), @clusters <> id)
+
+  @spec list_clusters() :: [Cluster.t()]
+  def list_clusters do
+    ekv()
+    |> EKV.scan(@clusters)
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.sort_by(&String.downcase(&1.name))
+  end
+
+  @doc "Assigns a host to a cluster, or to none with `nil` (Unassigned)."
+  @spec assign_host(String.t(), String.t() | nil) ::
+          :ok | {:error, :host_not_found | :cluster_not_found}
+  def assign_host(host_uuid, cluster_id) do
+    with {:ok, host} <- fetch_host(host_uuid),
+         :ok <- check_cluster(cluster_id) do
+      :ok = EKV.put(ekv(), @hosts <> host_uuid, %{host | cluster_id: cluster_id})
+      changed()
+    end
+  end
+
+  # --- Hosts and connections ---
+
+  @doc """
+  Records a registration: creates the host on first sight (Unassigned), keeps its
+  cluster assignment afterwards, refreshes its hardware and upserts the connection.
+  Writes nothing when neither changed.
+  """
+  @spec register(String.t(), map(), DateTime.t()) :: :ok | {:error, :invalid_registration}
+  def register(agent_id, %{host: %{uuid: uuid} = hw} = payload, %DateTime{} = now)
+      when is_binary(uuid) and uuid != "" do
+    previous = get_host(uuid)
+
+    host = %{
+      uuid: uuid,
+      hostname: Map.get(hw, :hostname, ""),
+      os: Map.get(hw, :os, %{}),
+      cpu_model: Map.get(hw, :cpu_model, ""),
+      cpu_count: Map.get(hw, :cpu_count, 0),
+      memory_bytes: Map.get(hw, :memory_bytes, 0),
+      nics: Map.get(hw, :nics, []),
+      cluster_id: previous && previous.cluster_id,
+      first_seen: (previous && previous.first_seen) || now
+    }
+
+    connection = %{
+      agent_id: agent_id,
+      host_uuid: uuid,
+      connection_type: Map.get(payload, :connection_type, :system),
+      user: Map.get(payload, :user, ""),
+      agent_version: Map.get(payload, :agent_version, "")
+    }
+
+    host_changed? = put_if_changed(@hosts <> uuid, host, previous)
+    conn_changed? = put_if_changed(@connections <> agent_id, connection, get_connection(agent_id))
+    if host_changed? or conn_changed?, do: changed()
+    :ok
+  end
+
+  def register(_agent_id, _payload, _now), do: {:error, :invalid_registration}
+
+  @spec get_host(String.t()) :: host() | nil
+  def get_host(uuid), do: EKV.get(ekv(), @hosts <> uuid)
+
+  @spec list_hosts() :: [host()]
+  def list_hosts, do: ekv() |> EKV.scan(@hosts) |> Enum.map(&elem(&1, 1))
+
+  @spec get_connection(String.t()) :: connection() | nil
+  def get_connection(agent_id), do: EKV.get(ekv(), @connections <> agent_id)
+
+  @spec list_connections() :: [connection()]
+  def list_connections, do: ekv() |> EKV.scan(@connections) |> Enum.map(&elem(&1, 1))
+
+  # --- VMs ---
+
+  @doc """
+  Stores a VM definition. Returns `:unchanged` (and does not write) when the
+  name, vCPUs, memory and XML are the same as the stored ones.
+  """
+  @spec put_vm(String.t(), map(), DateTime.t()) ::
+          {:ok, :created | :updated | :unchanged} | {:error, :invalid_vm}
+  def put_vm(agent_id, %{uuid: uuid} = vm, %DateTime{} = now)
+      when is_binary(uuid) and uuid != "" do
+    previous = get_vm(agent_id, uuid)
+
+    record = %{
+      agent_id: agent_id,
+      uuid: uuid,
+      name: Map.get(vm, :name, ""),
+      vcpus: Map.get(vm, :vcpus, 0),
+      memory_bytes: Map.get(vm, :memory_bytes, 0),
+      xml: Map.get(vm, :xml, ""),
+      updated_at: now
+    }
+
+    cond do
+      previous == nil ->
+        :ok = EKV.put(ekv(), vm_key(agent_id, uuid), record)
+        changed()
+        {:ok, :created}
+
+      same_definition?(previous, record) ->
+        {:ok, :unchanged}
+
+      true ->
+        :ok = EKV.put(ekv(), vm_key(agent_id, uuid), record)
+        changed()
+        {:ok, :updated}
+    end
+  end
+
+  def put_vm(_agent_id, _vm, _now), do: {:error, :invalid_vm}
+
+  @spec delete_vm(String.t(), String.t()) :: :ok
+  def delete_vm(agent_id, uuid) do
+    :ok = EKV.delete(ekv(), vm_key(agent_id, uuid))
+    changed()
+  end
+
+  @doc "Removes this connection's VMs that are not in `uuids`. Returns the removed UUIDs."
+  @spec sync_vms(String.t(), [String.t()]) :: [String.t()]
+  def sync_vms(agent_id, uuids) do
+    keep = MapSet.new(uuids)
+
+    removed =
+      for {key, vm, _vsn} <- Enum.to_list(EKV.scan(ekv(), @vms <> agent_id <> "/")),
+          not MapSet.member?(keep, vm.uuid) do
+        EKV.delete(ekv(), key)
+        vm.uuid
+      end
+
+    if removed != [], do: changed()
+    removed
+  end
+
+  @spec get_vm(String.t(), String.t()) :: vm() | nil
+  def get_vm(agent_id, uuid), do: EKV.get(ekv(), vm_key(agent_id, uuid))
+
+  @spec list_vms() :: [vm()]
+  def list_vms, do: ekv() |> EKV.scan(@vms) |> Enum.map(&elem(&1, 1))
+
+  # --- Report ---
+
+  @doc """
+  A summary of the topology, for recovery checks and status pages.
+
+  `clusters` has one entry per cluster plus the Unassigned one (`id: nil`), each
+  with its hosts (`uuid`, `hostname`), `host_count` and `vm_count`.
+  """
+  @spec report() :: map()
+  def report do
+    hosts = list_hosts()
+    connections = list_connections()
+    vms = list_vms()
+
+    host_of_agent = Map.new(connections, &{&1.agent_id, &1.host_uuid})
+    vms_per_host = vms |> Enum.frequencies_by(&Map.get(host_of_agent, &1.agent_id))
+
+    cluster_entries =
+      [nil | list_clusters()]
+      |> Enum.map(fn cluster ->
+        id = cluster && cluster.id
+
+        members =
+          hosts |> Enum.filter(&(&1.cluster_id == id)) |> Enum.sort_by(&{&1.hostname, &1.uuid})
+
+        %{
+          id: id,
+          name: (cluster && cluster.name) || "Unassigned",
+          hosts: Enum.map(members, &%{uuid: &1.uuid, hostname: &1.hostname}),
+          host_count: length(members),
+          vm_count: members |> Enum.map(&Map.get(vms_per_host, &1.uuid, 0)) |> Enum.sum()
+        }
+      end)
+
+    %{
+      totals: %{
+        clusters: length(cluster_entries) - 1,
+        hosts: length(hosts),
+        connections: length(connections),
+        vms: length(vms)
+      },
+      connections_by_type: Enum.frequencies_by(connections, & &1.connection_type),
+      clusters: cluster_entries
+    }
+  end
+
+  # --- Helpers ---
+
+  defp ekv, do: Application.get_env(:svmm_topology, :ekv, :svmm_cluster)
+
+  defp put_if_changed(_key, same, same), do: false
+
+  defp put_if_changed(key, value, _previous) do
+    :ok = EKV.put(ekv(), key, value)
+    true
+  end
+
+  defp same_definition?(a, b), do: Map.drop(a, [:updated_at]) == Map.drop(b, [:updated_at])
+
+  defp fetch_cluster(id) do
+    case get_cluster(id) do
+      nil -> {:error, :not_found}
+      cluster -> {:ok, cluster}
+    end
+  end
+
+  defp fetch_host(uuid) do
+    case get_host(uuid) do
+      nil -> {:error, :host_not_found}
+      host -> {:ok, host}
+    end
+  end
+
+  defp check_cluster(nil), do: :ok
+  defp check_cluster(id), do: if(get_cluster(id), do: :ok, else: {:error, :cluster_not_found})
+
+  defp validate_name(name, own_id) when is_binary(name) do
+    name = String.trim(name)
+
+    cond do
+      name == "" ->
+        {:error, :blank_name}
+
+      Enum.any?(
+        list_clusters(),
+        &(&1.id != own_id and String.downcase(&1.name) == String.downcase(name))
+      ) ->
+        {:error, :duplicate_name}
+
+      true ->
+        {:ok, name}
+    end
+  end
+
+  defp validate_name(_name, _own_id), do: {:error, :blank_name}
+
+  defp vm_key(agent_id, uuid), do: @vms <> agent_id <> "/" <> uuid
+  defp new_id, do: :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
+
+  defp changed do
+    Phoenix.PubSub.broadcast(Svmm.Topology.PubSub, @topic, :topology_changed)
+    :ok
+  end
+end

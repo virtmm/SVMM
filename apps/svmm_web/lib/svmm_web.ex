@@ -86,6 +86,7 @@ defmodule SvmmWeb do
       import Phoenix.HTML
       # Core UI components
       import SvmmWeb.CoreComponents
+      import SvmmWeb.InventoryComponents
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS

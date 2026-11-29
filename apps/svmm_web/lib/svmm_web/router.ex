@@ -1,6 +1,9 @@
 defmodule SvmmWeb.Router do
   use SvmmWeb, :router
 
+  import SvmmWeb.UserAuth,
+    only: [fetch_current_user: 2, require_authenticated_user: 2, redirect_if_authenticated: 2]
+
   pipeline :browser do
     plug :accepts, ["html"]
     plug :fetch_session
@@ -8,6 +11,7 @@ defmodule SvmmWeb.Router do
     plug :put_root_layout, html: {SvmmWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug :fetch_current_user
   end
 
   pipeline :api do
@@ -15,9 +19,30 @@ defmodule SvmmWeb.Router do
   end
 
   scope "/", SvmmWeb do
+    pipe_through [:browser, :redirect_if_authenticated]
+
+    get "/login", SessionController, :new
+    post "/login", SessionController, :create
+  end
+
+  scope "/", SvmmWeb do
     pipe_through :browser
 
-    get "/", PageController, :home
+    delete "/logout", SessionController, :delete
+  end
+
+  scope "/", SvmmWeb do
+    pipe_through [:browser, :require_authenticated_user]
+
+    live_session :authenticated,
+      on_mount: [{SvmmWeb.UserAuth, :require_authenticated}, SvmmWeb.LiveRefresh] do
+      live "/", ServerLive
+      live "/clusters", ClusterLive.Index
+      live "/hosts", HostLive.Index
+      live "/hosts/:uuid", HostLive.Show
+      live "/vms", VmLive.Index
+      live "/vms/:agent_id/:uuid", VmLive.Show
+    end
   end
 
   # Other scopes may use custom stacks.

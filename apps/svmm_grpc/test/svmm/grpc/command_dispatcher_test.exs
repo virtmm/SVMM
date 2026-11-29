@@ -27,24 +27,6 @@ defmodule Svmm.Grpc.CommandDispatcherTest do
     assert CommandDispatcher.send_command("agent-test", cmd, name) == {:error, :not_connected}
   end
 
-  test "execute_command synchronously awaits response", %{name: name} do
-    CommandDispatcher.register_stream("agent-test", self(), name)
-
-    task =
-      Task.async(fn ->
-        cmd = %Command{id: "sync-cmd", action: :stop_vm, params: %{}}
-        CommandDispatcher.execute_command("agent-test", cmd, 5000, name)
-      end)
-
-    assert_receive {:push_command, %Command{id: "sync-cmd", action: :stop_vm}}
-
-    # Agent sends response
-    response = %{id: "sync-cmd", agent_id: "agent-test", success: true}
-    CommandDispatcher.handle_response(response, name)
-
-    assert {:ok, ^response} = Task.await(task)
-  end
-
   test "demonitors on stream process termination", %{name: name} do
     pid =
       spawn(fn ->
@@ -61,5 +43,16 @@ defmodule Svmm.Grpc.CommandDispatcherTest do
     _ = :sys.get_state(Process.whereis(name))
 
     refute CommandDispatcher.connected?("ephemeral-agent", name)
+  end
+
+  test "Transport exposes connection state of the dispatcher" do
+    assert Svmm.Grpc.Transport.connected_count() == CommandDispatcher.connected_count()
+    refute Svmm.Grpc.Transport.connected?("nobody")
+
+    assert {:error, _} =
+             Svmm.Grpc.Transport.send_command("nobody", %Svmm.Agents.Command{
+               id: "1",
+               action: :start_vm
+             })
   end
 end

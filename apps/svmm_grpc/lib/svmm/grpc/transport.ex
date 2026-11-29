@@ -18,4 +18,10 @@ defmodule Svmm.Grpc.Transport do
   def connected?(agent_id) do
     CommandDispatcher.connected?(agent_id)
   end
+
+  @impl true
+  @spec connected_count() :: non_neg_integer()
+  def connected_count do
+    CommandDispatcher.connected_count()
+  end
 end

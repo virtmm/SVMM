@@ -1,0 +1,38 @@
+defmodule Svmm.Grpc.CommandEncoderTest do
+  use ExUnit.Case, async: true
+
+  alias Svmm.Agents.Command
+  alias Svmm.Grpc.CommandEncoder
+  alias SvmmProto.Events
+
+  defp encode(action, params),
+    do: CommandEncoder.to_cloud_event(%Command{id: "c1", action: action, params: params})
+
+  test "ping" do
+    assert {:ok, ev} = encode(:ping, %{echo: "hi"})
+    assert ev.id == "c1"
+    assert ev.source == "svmm-server"
+    assert {:ok, %{echo: "hi"}} = Events.parse_ping(ev)
+  end
+
+  test "start_vm and stop_vm" do
+    assert {:ok, ev} = encode(:start_vm, %{vm_uuid: "u"})
+    assert {:ok, %{vm_uuid: "u"}} = Events.parse_start_vm(ev)
+
+    assert {:ok, ev} = encode(:stop_vm, %{vm_uuid: "u", force: true})
+    assert {:ok, %{vm_uuid: "u", force: true}} = Events.parse_stop_vm(ev)
+
+    assert {:ok, ev} = encode(:stop_vm, %{vm_uuid: "u"})
+    assert {:ok, %{force: false}} = Events.parse_stop_vm(ev)
+  end
+
+  test "full_refresh" do
+    assert {:ok, ev} = encode(:full_refresh, %{})
+    assert {:ok, _} = Events.parse_full_refresh(ev)
+  end
+
+  test "unsupported actions and malformed params" do
+    assert {:error, :unsupported_action} = encode(:reboot, %{})
+    assert {:error, :unsupported_action} = encode(:start_vm, %{})
+  end
+end

@@ -1,0 +1,267 @@
+defmodule Svmm.InventoryTest do
+  use ExUnit.Case, async: false
+
+  alias Svmm.Agents.{Event, Ingress, VmStates}
+  alias Svmm.{Inventory, Topology}
+
+  @now ~U[2026-01-01 12:00:00Z]
+
+  setup do
+    # EKV is shared by the whole test run: use unique ids and clean up what we create.
+    tag = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+
+    on_exit(fn ->
+      for prefix <- [
+            "topology/hosts/",
+            "topology/connections/",
+            "topology/vms/",
+            "topology/clusters/"
+          ],
+          {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, prefix)) do
+        EKV.delete(:svmm_cluster, key)
+      end
+    end)
+
+    {:ok, host: "host-" <> tag, system: "svma-sys-" <> tag, session: "svma-ses-" <> tag}
+  end
+
+  defp ingest(kind, agent, payload, at \\ @now),
+    do: Ingress.handle(%Event{kind: kind, agent_id: agent, payload: payload, received_at: at})
+
+  defp register(agent, host, type \\ :system, at \\ @now) do
+    ingest(
+      :registration,
+      agent,
+      %{
+        connection_type: type,
+        user: if(type == :session, do: "alice", else: ""),
+        agent_version: "0.2.0",
+        host: %{
+          uuid: host,
+          hostname: "kvm-" <> host,
+          os: %{name: "linux", version: "F42", kernel: "6"},
+          cpu_model: "EPYC",
+          cpu_count: 16,
+          memory_bytes: 64 * 1_073_741_824,
+          nics: [%{name: "eno1", mac: "aa", link_up: true, addresses: ["10.0.0.2/24"]}]
+        }
+      },
+      at
+    )
+  end
+
+  defp vm(agent, uuid, attrs \\ %{}, at \\ @now) do
+    ingest(
+      :vm,
+      agent,
+      Map.merge(
+        %{
+          change: :added,
+          uuid: uuid,
+          name: "vm-" <> uuid,
+          state: :running,
+          vcpus: 2,
+          memory_bytes: 2048,
+          xml: "<domain>#{uuid}</domain>"
+        },
+        attrs
+      ),
+      at
+    )
+  end
+
+  describe "hosts and liveness (runtime layer)" do
+    test "a registered host is alive until the threshold", %{host: h, system: a} do
+      register(a, h)
+      _ = :sys.get_state(Svmm.Agents.Registry)
+
+      host = Inventory.get_host(h, @now)
+      assert host.alive?
+      assert host.cluster_name == "Unassigned"
+      assert host.cpu_count == 16
+      assert [%{agent_id: ^a, connection_type: :system, alive?: true}] = host.connections
+
+      assert Inventory.get_host(h, DateTime.add(@now, 89, :second)).alive?
+      refute Inventory.get_host(h, DateTime.add(@now, 91, :second)).alive?
+    end
+
+    test "topology is complete but nothing is alive when the runtime layer is empty", %{
+      host: h,
+      system: a
+    } do
+      # Simulates a restart: the topology exists, the runtime layer never heard from the agent.
+      :ok =
+        Topology.register(a, %{connection_type: :system, host: %{uuid: h, hostname: "k"}}, @now)
+
+      {:ok, _} = Topology.put_vm(a, %{uuid: "v1", name: "n", xml: "<d/>"}, @now)
+
+      host = Inventory.get_host(h, @now)
+      refute host.alive?
+      assert host.last_seen == nil
+      assert host.vm_count == 1
+
+      vm = Inventory.get_vm(a, "v1", @now)
+      assert vm.effective_state == :unknown_host_offline
+      assert vm.xml == "<d/>"
+    end
+
+    test "heartbeats keep the host alive", %{host: h, system: a} do
+      register(a, h)
+      later = DateTime.add(@now, 80, :second)
+      ingest(:heartbeat, a, %{agent_version: "1"}, later)
+      _ = :sys.get_state(Svmm.Agents.Registry)
+
+      assert Inventory.get_host(h, DateTime.add(@now, 150, :second)).alive?
+    end
+
+    test "system and session agents of one machine are one host", %{
+      host: h,
+      system: s,
+      session: u
+    } do
+      register(s, h)
+      register(u, h, :session)
+
+      assert [host] = Enum.filter(Inventory.list_hosts(@now), &(&1.uuid == h))
+      assert length(host.connections) == 2
+      refute host.limited_visibility?
+    end
+
+    test "a session-only host is flagged limited visibility", %{host: h, session: u} do
+      register(u, h, :session)
+      assert Inventory.get_host(h, @now).limited_visibility?
+    end
+
+    test "unknown host" do
+      assert Inventory.get_host("nope") == nil
+    end
+  end
+
+  describe "vms" do
+    test "state comes from the runtime layer, definition from the topology", %{host: h, system: a} do
+      register(a, h)
+      vm(a, "v1")
+      vm(a, "v1", %{change: :modified, state: :paused})
+
+      view = Inventory.get_vm(a, "v1", @now)
+
+      assert %{
+               state: :paused,
+               effective_state: :paused,
+               host_uuid: ^h,
+               xml: "<domain>v1</domain>"
+             } = view
+
+      refute Map.has_key?(Topology.get_vm(a, "v1"), :state)
+      assert Inventory.get_host(h, @now).vm_count == 1
+    end
+
+    test "a state-only change does not write the topology", %{host: h, system: a} do
+      register(a, h)
+      vm(a, "v1")
+      Topology.subscribe()
+      vm(a, "v1", %{change: :modified, state: :shutoff})
+      refute_receive :topology_changed, 100
+      assert VmStates.get(a, "v1") == :shutoff
+    end
+
+    test "state is unknown while the host is offline, XML stays", %{host: h, system: a} do
+      register(a, h)
+      vm(a, "v1")
+
+      view = Inventory.get_vm(a, "v1", DateTime.add(@now, 600, :second))
+      assert view.effective_state == :unknown_host_offline
+      assert view.state == :running
+      assert view.xml == "<domain>v1</domain>"
+    end
+
+    test "removed event deletes the VM and its state", %{host: h, system: a} do
+      register(a, h)
+      vm(a, "v1")
+      ingest(:vm, a, %{change: :removed, uuid: "v1"})
+
+      assert Inventory.get_vm(a, "v1", @now) == nil
+      assert VmStates.get(a, "v1") == :unknown
+    end
+
+    test "sync_complete removes unlisted VMs of that connection only", %{
+      host: h,
+      system: a,
+      session: u
+    } do
+      register(a, h)
+      register(u, h, :session)
+      for id <- ["v1", "v2"], do: vm(a, id)
+      vm(u, "v9")
+
+      ingest(:vm_sync_complete, a, %{vm_uuids: ["v1"]})
+
+      uuids = Inventory.list_vms(@now) |> Enum.map(& &1.uuid)
+      assert "v1" in uuids
+      refute "v2" in uuids
+      assert "v9" in uuids
+      assert VmStates.get(a, "v2") == :unknown
+    end
+
+    test "vm view carries host, cluster and connection type", %{host: h, session: u} do
+      {:ok, c} = Inventory.create_cluster("Lab")
+      register(u, h, :session)
+      :ok = Inventory.assign_host(h, c.id)
+      vm(u, "v1")
+
+      assert %{cluster_name: "Lab", connection_type: :session, host_name: "kvm-" <> _} =
+               Inventory.get_vm(u, "v1", @now)
+    end
+
+    test "a VM from an unregistered agent has no host", %{system: a} do
+      vm(a, "v1")
+
+      assert %{host_uuid: nil, alive?: false, effective_state: :unknown_host_offline} =
+               Inventory.get_vm(a, "v1", @now)
+    end
+
+    test "a VM whose state was never reported reads as unknown while alive", %{host: h, system: a} do
+      register(a, h)
+      {:ok, _} = Topology.put_vm(a, %{uuid: "v1", name: "n"}, @now)
+      assert %{effective_state: :unknown} = Inventory.get_vm(a, "v1", @now)
+    end
+
+    test "get_vm of a missing VM" do
+      assert Inventory.get_vm("a", "none") == nil
+    end
+  end
+
+  describe "clusters and counts" do
+    test "summaries count hosts, alive hosts and vms per cluster plus Unassigned", %{
+      host: h,
+      system: a
+    } do
+      {:ok, c} = Inventory.create_cluster("Lab")
+      register(a, h)
+      register("a2-" <> h, "other-" <> h)
+      :ok = Inventory.assign_host(h, c.id)
+      vm(a, "v1")
+
+      [unassigned, lab] = Inventory.cluster_summaries(@now)
+      assert %{id: nil, name: "Unassigned", hosts: 1, alive_hosts: 1, vms: 0} = unassigned
+      assert %{name: "Lab", hosts: 1, alive_hosts: 1, vms: 1} = lab
+    end
+
+    test "counts", %{host: h, system: a} do
+      register(a, h)
+      vm(a, "v1")
+      vm(a, "v2", %{state: :shutoff})
+
+      assert %{hosts: 1, alive_hosts: 1, vms: 2, vms_by_state: %{running: 1, shutoff: 1}} =
+               Inventory.counts(@now)
+    end
+
+    test "cluster management is delegated to the topology" do
+      {:ok, c} = Inventory.create_cluster("Lab")
+      assert Inventory.get_cluster(c.id).name == "Lab"
+      assert {:ok, _} = Inventory.rename_cluster(c.id, "Prod")
+      assert [%{name: "Prod"}] = Inventory.list_clusters()
+      assert :ok = Inventory.delete_cluster(c.id)
+    end
+  end
+end

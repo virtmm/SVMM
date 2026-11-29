@@ -38,6 +38,12 @@ window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
 // connect if there are any LiveViews on the page
+// Copies the text of the element a `JS.dispatch("phx:copy", to: ...)` targets.
+window.addEventListener("phx:copy", event => {
+  const text = event.target.innerText
+  if (navigator.clipboard) navigator.clipboard.writeText(text)
+})
+
 liveSocket.connect()
 
 // expose liveSocket on window for web console debug logs and latency simulation:

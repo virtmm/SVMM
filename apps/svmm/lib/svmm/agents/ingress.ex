@@ -1,13 +1,96 @@
 defmodule Svmm.Agents.Ingress do
   @moduledoc """
   Single entry point for all inbound agent events regardless of wire protocol.
+
+  For each event it updates the two state layers and then broadcasts the event on
+  the `"agents"` topic:
+
+    * **runtime** (in memory): `Svmm.Agents.Registry` (`last_seen`, liveness) and
+      `Svmm.Agents.VmStates` (VM power state);
+    * **topology** (persistent): `Svmm.Topology` (hosts, connections, VM definitions
+      with XML). It is written only when something in it actually changed.
+
+  Event kinds and payloads (adapters build these from their wire format):
+
+    * `:heartbeat` - `%{agent_version, sent_at}`
+    * `:registration` - `%{connection_type: :system | :session, user, agent_version,
+      host: %{uuid, hostname, os: %{name, version, kernel}, cpu_model, cpu_count,
+      memory_bytes, nics: [%{name, mac, link_up, addresses}]}}`
+    * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
+      memory_bytes, xml, observed_at}`
+    * `:vm_sync_complete` - `%{vm_uuids: [String.t()]}`
+    * `:command_result` - `%{command_id, status: :ok | :error, error_code, message, data}`;
+      completes the pending command in `Svmm.Agents.Commands`
   """
-  alias Svmm.Agents.{Event, Registry}
+  require Logger
+
+  alias Svmm.Agents.{Commands, Event, Registry, VmStates}
+  alias Svmm.Topology
 
   @spec handle(Event.t()) :: :ok
   def handle(%Event{} = ev) do
-    Registry.touch(ev.agent_id, ev.payload)
+    now = ev.received_at || DateTime.utc_now()
+    Registry.touch_at(ev.agent_id, registry_metadata(ev), now)
+    store(ev, now)
     Phoenix.PubSub.broadcast(Svmm.PubSub, "agents", ev)
     :ok
   end
+
+  # Large payloads (XML, hardware) belong in the topology, not in the in-memory registry.
+  defp registry_metadata(%Event{kind: kind})
+       when kind in [:vm, :vm_sync_complete, :command_result],
+       do: %{}
+
+  defp registry_metadata(%Event{kind: :registration, payload: payload}),
+    do: Map.take(payload, [:agent_version, :connection_type, :user])
+
+  defp registry_metadata(%Event{payload: payload}), do: payload
+
+  defp store(%Event{kind: :registration} = ev, now) do
+    case Topology.register(ev.agent_id, ev.payload, now) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Bad registration from #{ev.agent_id}: #{inspect(reason)}")
+    end
+  end
+
+  defp store(%Event{kind: :vm, payload: %{change: :removed, uuid: uuid}} = ev, _now)
+       when is_binary(uuid) and uuid != "" do
+    Topology.delete_vm(ev.agent_id, uuid)
+    VmStates.delete(ev.agent_id, uuid)
+  end
+
+  defp store(%Event{kind: :vm} = ev, now) do
+    case Topology.put_vm(ev.agent_id, ev.payload, now) do
+      {:ok, _} ->
+        VmStates.put(ev.agent_id, ev.payload.uuid, Map.get(ev.payload, :state, :unknown))
+
+      {:error, reason} ->
+        Logger.warning("Bad VM event from #{ev.agent_id}: #{inspect(reason)}")
+    end
+  end
+
+  defp store(%Event{kind: :vm_sync_complete} = ev, _now) do
+    uuids = Map.get(ev.payload, :vm_uuids, [])
+    Topology.sync_vms(ev.agent_id, uuids)
+    VmStates.sync(ev.agent_id, uuids)
+  end
+
+  defp store(%Event{kind: :command_result} = ev, _now) do
+    %{command_id: id} = ev.payload
+
+    case Commands.complete(id, ev.agent_id, ev.payload) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Ignoring result for command #{inspect(id)} from #{ev.agent_id}: #{reason}"
+        )
+    end
+  end
+
+  defp store(%Event{}, _now), do: :ok
 end

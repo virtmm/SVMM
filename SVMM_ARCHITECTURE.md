@@ -19,6 +19,7 @@ svmm_umbrella/
   apps/
     svmm/           # core OTP logic, config, durable state, domain modules
     svmm_web/       # Phoenix endpoint, LiveView UI, router
+    svmm_topology/  # persistent topology (EKV): clusters, hosts, connections, VM definitions
     svmm_grpc/      # gRPC agent transport adapter (independent OTP app, depends on svmm)
   config/           # shared config (config.exs, dev.exs, test.exs, runtime.exs, prod.exs)
   mix.exs           # umbrella root
@@ -1109,7 +1110,8 @@ Their features are re-added as CloudEvents one at a time.
 ```
 API tier         apps/svmm_web  — REST/JSON controllers, LiveView UI
                       │ Svmm.Agents.command/3 (intent)        ▲ subscribes Svmm.PubSub
-DECISION tier    apps/svmm      — Svmm.Hosts/DurableServer (EKV), Svmm.Agents.Registry
+DECISION tier    apps/svmm      — runtime layer (Svmm.Agents.Registry, VmStates), Svmm.Inventory
+                 apps/svmm_topology — persistent topology in EKV (Svmm.Topology)
                       │ Svmm.Agents.Transport (behaviour)     ▲ Svmm.Agents.Ingress
 EDGE/TRANSPORT   adapter apps   — gRPC (svmm_grpc)
                       ▲ gRPC (default :50051)
@@ -1125,6 +1127,21 @@ EKV, DurableServer or the registry.
 the default `Svmm.Agents.Transport.Noop` returns `{:error, :no_transport}` and reports
 no agent as connected. Agent liveness is judged from `last_seen` in
 `Svmm.Agents.Registry`, not from an open stream.
+
+### 21.2.1 State layers
+
+State is split in two, and `svmm_topology` depends on nothing else in the umbrella:
+
+| Layer | App | Lives in | Holds | After a restart |
+| --- | --- | --- | --- | --- |
+| **Topology** | `svmm_topology` | EKV (persistent, replicated) | clusters, hosts and hardware, agent connections, VM definitions with raw XML | complete immediately |
+| **Runtime** | `svmm` | memory (`Svmm.Agents.Registry`, `Svmm.Agents.VmStates`) | `last_seen` and liveness, VM power state | empty; rebuilt as agents report. Hosts read as offline, VM states as unknown |
+
+`Svmm.Agents.Ingress` updates both; the topology is written only when something in it
+changed (a power-state change or a heartbeat never touches EKV). `Svmm.Inventory` is the
+read model that merges the two for the UI. `Svmm.Topology.report/0` summarises the
+topology (totals, hosts and VMs per cluster, connections by type). EKV itself is started
+by `Svmm.Application`, because that is where roles and stale-data recovery live.
 
 ### 21.3 Core contracts (`apps/svmm`, no transport deps)
 
@@ -1232,10 +1249,31 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | CloudEvent `type` | Direction | Payload | Maps to `%Event{}` |
 | --- | --- | --- | --- |
 | `io.svmm.agent.heartbeat.v1` | agent → server | `svmm.agent.v1.Heartbeat` (`sent_at`, `agent_version`) | `kind: :heartbeat`, `payload: %{agent_version, sent_at}` |
+| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, host hardware) | `kind: :registration`, `payload: %{connection_type, user, agent_version, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics}}` |
+| `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
+| `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
 
-Still to be re-added from the old contract: registration (capabilities), status
-(VMs, networks, storage pools), commands to the agent and their responses, VM startup
-query, graceful disconnect.
+`Svmm.Grpc.Payload` converts the protobuf structs to these plain maps; `Svmm.Agents.Ingress` stores registration and VM data through `Svmm.Inventory` (see `docs/inventory-views.md`) and broadcasts the event on `"agents"`.
+
+Commands (server → agent) and their result (agent → server):
+
+| CloudEvent `type` | Direction | Payload | In Elixir |
+| --- | --- | --- | --- |
+| `io.svmm.command.ping.v1` | server → agent | `PingCommand` (`echo`) | `Command` action `:ping`, params `%{echo}` |
+| `io.svmm.command.start_vm.v1` | server → agent | `StartVmCommand` (`vm_uuid`) | `:start_vm`, `%{vm_uuid}` |
+| `io.svmm.command.stop_vm.v1` | server → agent | `StopVmCommand` (`vm_uuid`, `force`) | `:stop_vm`, `%{vm_uuid, force}` |
+| `io.svmm.command.full_refresh.v1` | server → agent | `FullRefreshCommand` | `:full_refresh`, `%{}` |
+| `io.svmm.command.result.v1` | agent → server | `CommandResult` (`status`, `error_code`, `message`, `data`); `correlationid` = command id | `kind: :command_result`, `payload: %{command_id, status, error_code, message, data}` |
+
+How a command flows:
+
+1. `Svmm.Agents.command(agent_id, action, params)` validates it (`Svmm.Agents.Command.build/3`), generates the id, **tracks it as pending** in `Svmm.Agents.Commands` (runtime layer, memory only) and hands it to the transport. It returns `{:ok, id}` immediately, or an error (`:invalid_params`, `:unknown_action`, `:not_connected`, `:no_transport`) with nothing tracked or queued.
+2. `Svmm.Grpc.CommandEncoder` turns it into a CloudEvent whose `id` is the command id; `Svmm.Grpc.AgentServer` sends it on the agent's open stream.
+3. The agent answers with one `command.result.v1`. `Svmm.Agents.Ingress` completes the pending command (`:ok` or `:error`). A result from a different agent, for an unknown id, or without `correlationid` is dropped with a warning.
+4. A command with no result after 60 s (`command_ttl_s`) becomes `:timeout`. Records are purged after 10 min (`command_retention_s`).
+5. Every change is broadcast as `{:command_updated, record}` on `Svmm.Agents.Commands.topic/0`; `Svmm.Agents.command_status/1` reads one.
+
+Delivery is at-most-once: no retries, no queue for offline agents. Still to be re-added from the old contract: status of networks and storage pools, `define_vm`/`delete_vm`, VM startup query, graceful disconnect.
 
 ### 21.7 Migration steps (each shippable)
 

@@ -14,4 +14,8 @@ defmodule Svmm.Agents.Transport.Noop do
   @impl true
   @spec connected?(String.t()) :: false
   def connected?(_agent_id), do: false
+
+  @impl true
+  @spec connected_count() :: 0
+  def connected_count, do: 0
 end

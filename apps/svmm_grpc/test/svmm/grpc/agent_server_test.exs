@@ -59,6 +59,232 @@ defmodule Svmm.Grpc.AgentServerTest do
     GRPC.Stub.end_stream(stream)
   end
 
+  test "registration, vm and sync events reach the inventory", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    host = "host-#{id}"
+    source = "svmm-agent/#{id}"
+    stream = Stub.connect(channel)
+
+    on_exit(fn ->
+      for prefix <- ["topology/hosts/", "topology/connections/", "topology/vms/"],
+          {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, prefix)),
+          String.contains?(key, id) do
+        EKV.delete(:svmm_cluster, key)
+      end
+    end)
+
+    reg = %Svmm.Agent.V1.Registration{
+      connection_type: :CONNECTION_TYPE_SESSION,
+      user: "alice",
+      agent_version: "0.2.0",
+      host: %Svmm.Agent.V1.HostHardware{uuid: host, hostname: "kvm1", cpu_count: 8}
+    }
+
+    vm = fn uuid ->
+      %Svmm.Agent.V1.Vm{
+        change: :CHANGE_ADDED,
+        uuid: uuid,
+        name: "n-#{uuid}",
+        state: :STATE_RUNNING,
+        vcpus: 2,
+        memory_bytes: 1024,
+        xml: "<domain/>"
+      }
+    end
+
+    for ev <- [
+          Events.new_registration(source, reg),
+          Events.new_vm(source, vm.("v1")),
+          Events.new_vm(source, vm.("v2")),
+          Events.new_vm_sync_complete(source, ["v1"])
+        ] do
+      GRPC.Stub.send_request(stream, ev)
+    end
+
+    assert_receive %Event{kind: :vm_sync_complete, agent_id: ^id}, 5_000
+
+    assert %{connections: [%{connection_type: :session, user: "alice"}], vm_count: 1} =
+             Svmm.Inventory.get_host(host)
+
+    assert %{state: :running, vcpus: 2, xml: "<domain/>"} = Svmm.Inventory.get_vm(id, "v1")
+    refute Svmm.Inventory.get_vm(id, "v2")
+    assert CommandDispatcher.connected_count() >= 1
+
+    GRPC.Stub.end_stream(stream)
+  end
+
+  test "a payload that cannot be decoded is dropped", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    stream = Stub.connect(channel)
+
+    GRPC.Stub.send_request(stream, %CloudEvent{
+      id: "1",
+      source: "svmm-agent/#{id}",
+      spec_version: "1.0",
+      type: Events.type_vm()
+    })
+
+    GRPC.Stub.send_request(stream, Events.new_heartbeat("svmm-agent/#{id}", "0.1.0"))
+    assert_receive %Event{kind: :heartbeat, agent_id: ^id}, 5_000
+    GRPC.Stub.end_stream(stream)
+  end
+
+  describe "commands" do
+    alias Svmm.Agent.V1.CommandResult
+    alias Svmm.Agents.Commands
+
+    defp connect_agent(channel) do
+      id = "agent-#{System.unique_integer([:positive])}"
+      stream = Stub.connect(channel)
+      GRPC.Stub.send_request(stream, Events.new_heartbeat("svmm-agent/#{id}", "0.1.0"))
+      assert_receive %Event{kind: :heartbeat, agent_id: ^id}, 5_000
+      {id, stream}
+    end
+
+    defp next_command(stream) do
+      {:ok, replies} = GRPC.Stub.recv(stream)
+      [{:ok, %CloudEvent{} = ev}] = replies |> Stream.take(1) |> Enum.to_list()
+      ev
+    end
+
+    test "a command reaches the agent and its result completes it", %{channel: channel} do
+      {id, stream} = connect_agent(channel)
+
+      assert {:ok, cmd_id} = Svmm.Agents.command(id, :ping, %{echo: "hi"})
+      assert %{status: :pending} = Commands.get(cmd_id)
+
+      ev = next_command(stream)
+      assert ev.id == cmd_id
+      assert ev.type == Events.type_ping()
+      assert {:ok, %{echo: "hi"}} = Events.parse_ping(ev)
+
+      result = %CommandResult{status: :STATUS_OK, data: %{"echo" => "hi"}}
+
+      GRPC.Stub.send_request(
+        stream,
+        Events.new_command_result("svmm-agent/#{id}", cmd_id, result)
+      )
+
+      assert_receive %Event{
+                       kind: :command_result,
+                       agent_id: ^id,
+                       payload: %{command_id: ^cmd_id}
+                     },
+                     5_000
+
+      assert %{status: :ok, result: %{data: %{"echo" => "hi"}}} = Commands.get(cmd_id)
+
+      GRPC.Stub.end_stream(stream)
+    end
+
+    test "start_vm, stop_vm and full_refresh are encoded for the agent", %{channel: channel} do
+      {id, stream} = connect_agent(channel)
+
+      {:ok, start_id} = Svmm.Agents.command(id, :start_vm, %{vm_uuid: "vm-1"})
+      {:ok, stop_id} = Svmm.Agents.command(id, :stop_vm, %{vm_uuid: "vm-1", force: true})
+      {:ok, _} = Svmm.Agents.command(id, :full_refresh)
+
+      # One recv per stream; the replies then come out in order.
+      {:ok, replies} = GRPC.Stub.recv(stream)
+      [{:ok, start}, {:ok, stop}, {:ok, refresh}] = replies |> Stream.take(3) |> Enum.to_list()
+
+      assert start.id == start_id
+      assert {:ok, %{vm_uuid: "vm-1"}} = Events.parse_start_vm(start)
+      assert stop.id == stop_id
+      assert {:ok, %{vm_uuid: "vm-1", force: true}} = Events.parse_stop_vm(stop)
+      assert {:ok, _} = Events.parse_full_refresh(refresh)
+
+      GRPC.Stub.end_stream(stream)
+    end
+
+    test "an error result marks the command as failed", %{channel: channel} do
+      {id, stream} = connect_agent(channel)
+      {:ok, cmd_id} = Svmm.Agents.command(id, :start_vm, %{vm_uuid: "missing"})
+      _ = next_command(stream)
+
+      result = %CommandResult{
+        status: :STATUS_ERROR,
+        error_code: :ERROR_CODE_NOT_FOUND,
+        message: "no such vm"
+      }
+
+      GRPC.Stub.send_request(
+        stream,
+        Events.new_command_result("svmm-agent/#{id}", cmd_id, result)
+      )
+
+      assert_receive %Event{kind: :command_result}, 5_000
+
+      assert %{status: :error, result: %{error_code: :not_found, message: "no such vm"}} =
+               Commands.get(cmd_id)
+
+      GRPC.Stub.end_stream(stream)
+    end
+
+    test "a result without a correlation id is dropped", %{channel: channel} do
+      {id, stream} = connect_agent(channel)
+      {:ok, cmd_id} = Svmm.Agents.command(id, :ping)
+      _ = next_command(stream)
+
+      bad =
+        Events.new_command_result("svmm-agent/#{id}", cmd_id, %CommandResult{status: :STATUS_OK})
+
+      GRPC.Stub.send_request(stream, %{
+        bad
+        | attributes: Map.delete(bad.attributes, "correlationid")
+      })
+
+      GRPC.Stub.send_request(stream, Events.new_heartbeat("svmm-agent/#{id}", "0.1.0"))
+
+      assert_receive %Event{kind: :heartbeat, agent_id: ^id}, 5_000
+      refute_received %Event{kind: :command_result}
+      assert %{status: :pending} = Commands.get(cmd_id)
+      GRPC.Stub.end_stream(stream)
+    end
+
+    test "a result from another agent does not complete the command", %{channel: channel} do
+      {id, stream} = connect_agent(channel)
+      {other, other_stream} = connect_agent(channel)
+      {:ok, cmd_id} = Svmm.Agents.command(id, :ping)
+      _ = next_command(stream)
+
+      result = %CommandResult{status: :STATUS_OK}
+
+      GRPC.Stub.send_request(
+        other_stream,
+        Events.new_command_result("svmm-agent/#{other}", cmd_id, result)
+      )
+
+      assert_receive %Event{kind: :command_result, agent_id: ^other}, 5_000
+
+      assert %{status: :pending} = Commands.get(cmd_id)
+      GRPC.Stub.end_stream(stream)
+      GRPC.Stub.end_stream(other_stream)
+    end
+
+    test "commands to an agent without a stream fail fast and are not tracked" do
+      assert {:error, :not_connected} = Svmm.Agents.command("nobody-home", :ping)
+      assert Commands.list("nobody-home") == []
+    end
+
+    test "a command the server cannot encode is failed at once, not left pending", %{
+      channel: channel
+    } do
+      {id, stream} = connect_agent(channel)
+      Phoenix.PubSub.subscribe(Svmm.PubSub, Commands.topic())
+
+      cmd = %Svmm.Agents.Command{id: "enc-#{id}", action: :reboot, params: %{}}
+      :ok = Commands.track(cmd, id)
+      assert :ok = CommandDispatcher.send_command(id, cmd)
+
+      assert_receive {:command_updated, %{id: cmd_id, status: :error}} when cmd_id == cmd.id,
+                     5_000
+
+      assert %{result: %{error_code: :unsupported}} = Commands.get(cmd.id)
+      GRPC.Stub.end_stream(stream)
+    end
+  end
+
   test "agent_id_from_source/1" do
     assert AgentServer.agent_id_from_source("svmm-agent/host-1") == "host-1"
     assert AgentServer.agent_id_from_source("svmm-agent/") == nil

@@ -1,6 +1,18 @@
-- [ ] Show number of hosts, CPU, memory available on each host
-- [ ] Show Keepalive state
-- [ ] Show running VM CPU and memory
-- [ ] Show XML of the VM
+- [x] Show number of hosts, CPU, memory available on each host (`/hosts`, `/hosts/:uuid`)
+- [x] Show Keepalive state (alive/offline from `last_seen`, see `docs/inventory-views.md`)
+- [ ] Show running VM CPU and memory (usage, not configuration; needs extra agent data)
+- [ ] User management, being able to create users, log in, etc.
+- [ ] GUI for user management
+- [ ] User permissions
+- [x] Show XML of the VM (`/vms/:agent_id/:uuid`)
 - [ ] Show networks and storage configured in KVM
 - [ ] Show network and storage configured in the VM
+- [x] Command protocol: `ping`, `start_vm`, `stop_vm`, `full_refresh` with tracked results (`Svmm.Agents.command/3`)
+- [ ] Start/stop buttons on the VM page, showing pending/failed results (subscribe to `Svmm.Agents.Commands.topic/0`)
+- [ ] `define_vm` / `delete_vm` commands
+- [ ] Real libvirt `Hypervisor` for `svmm-agent` (CGO)
+- [ ] Step 2: `svmm-agent` reports `registration`, `vm` and `vm_sync_complete` from libvirt (today only `svmm-fake-agent` sends them)
+- Everything available through API for integration
+- CLI
+
+- [ ] MCP server

@@ -1,0 +1,102 @@
+defmodule Svmm.Grpc.Payload do
+  @moduledoc """
+  Converts decoded `svmm-proto` messages into the plain maps the core expects
+  in `Svmm.Agents.Event` payloads (see `Svmm.Agents.Ingress`). The core never
+  sees protobuf structs.
+  """
+
+  alias Svmm.Agent.V1.{CommandResult, Heartbeat, HostHardware, NetworkInterface, OperatingSystem}
+  alias Svmm.Agent.V1.{Registration, Vm, VmSyncComplete}
+
+  @spec from_proto(atom(), struct()) :: map()
+  def from_proto(:heartbeat, %Heartbeat{} = hb),
+    do: %{agent_version: hb.agent_version, sent_at: hb.sent_at}
+
+  def from_proto(:registration, %Registration{} = reg) do
+    %{
+      connection_type: connection_type(reg.connection_type),
+      user: reg.user,
+      agent_version: reg.agent_version,
+      host: host(reg.host)
+    }
+  end
+
+  def from_proto(:vm, %Vm{} = vm) do
+    %{
+      change: change(vm.change),
+      uuid: vm.uuid,
+      name: vm.name,
+      state: state(vm.state),
+      vcpus: vm.vcpus,
+      memory_bytes: vm.memory_bytes,
+      xml: vm.xml,
+      observed_at: timestamp(vm.observed_at)
+    }
+  end
+
+  def from_proto(:vm_sync_complete, %VmSyncComplete{vm_uuids: uuids}), do: %{vm_uuids: uuids}
+
+  # The id of the command being answered is a CloudEvent attribute, so the caller adds
+  # `:command_id` (see `Svmm.Grpc.AgentServer`).
+  def from_proto(:command_result, %CommandResult{} = result) do
+    %{
+      status: result_status(result.status),
+      error_code: error_code(result.error_code),
+      message: result.message,
+      data: result.data
+    }
+  end
+
+  defp result_status(:STATUS_OK), do: :ok
+  defp result_status(_), do: :error
+
+  defp error_code(:ERROR_CODE_NOT_FOUND), do: :not_found
+  defp error_code(:ERROR_CODE_INVALID_PARAMS), do: :invalid_params
+  defp error_code(:ERROR_CODE_HYPERVISOR_ERROR), do: :hypervisor_error
+  defp error_code(:ERROR_CODE_UNSUPPORTED), do: :unsupported
+  defp error_code(:ERROR_CODE_TIMEOUT), do: :timeout
+  defp error_code(:ERROR_CODE_INTERNAL), do: :internal
+  defp error_code(_), do: nil
+
+  defp host(nil), do: nil
+
+  defp host(%HostHardware{} = hw) do
+    %{
+      uuid: hw.uuid,
+      hostname: hw.hostname,
+      os: os(hw.os),
+      cpu_model: hw.cpu_model,
+      cpu_count: hw.cpu_count,
+      memory_bytes: hw.memory_bytes,
+      nics: Enum.map(hw.nics, &nic/1)
+    }
+  end
+
+  defp os(nil), do: %{}
+  defp os(%OperatingSystem{} = os), do: %{name: os.name, version: os.version, kernel: os.kernel}
+
+  defp nic(%NetworkInterface{} = n),
+    do: %{name: n.name, mac: n.mac, link_up: n.link_up, addresses: n.addresses}
+
+  defp connection_type(:CONNECTION_TYPE_SESSION), do: :session
+  defp connection_type(_), do: :system
+
+  defp change(:CHANGE_ADDED), do: :added
+  defp change(:CHANGE_REMOVED), do: :removed
+  defp change(_), do: :modified
+
+  defp state(:STATE_RUNNING), do: :running
+  defp state(:STATE_BLOCKED), do: :blocked
+  defp state(:STATE_PAUSED), do: :paused
+  defp state(:STATE_SHUTDOWN), do: :shutdown
+  defp state(:STATE_SHUTOFF), do: :shutoff
+  defp state(:STATE_CRASHED), do: :crashed
+  defp state(:STATE_PMSUSPENDED), do: :pmsuspended
+  defp state(_), do: :unknown
+
+  defp timestamp(nil), do: nil
+
+  defp timestamp(%Google.Protobuf.Timestamp{seconds: s, nanos: n}) do
+    DateTime.from_unix!(s * 1_000_000 + div(n, 1000), :microsecond)
+  end
+end

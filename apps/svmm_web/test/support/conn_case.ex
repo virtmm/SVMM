@@ -34,4 +34,29 @@ defmodule SvmmWeb.ConnCase do
   setup _tags do
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
+
+  @doc "Creates a user, logs the connection in and returns `%{conn: conn, user: name}`."
+  def register_and_log_in(%{conn: conn}) do
+    name = "user-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    :ok = Svmm.Auth.EKVBackend.put_user(name, "password123", ["viewer"])
+    ExUnit.Callbacks.on_exit(fn -> EKV.delete(:svmm_cluster, "auth/users/" <> name) end)
+
+    conn = Plug.Test.init_test_session(conn, %{"username" => name})
+    %{conn: conn, user: name}
+  end
+
+  @doc "Removes inventory data created by a test. Call from `setup`."
+  def clean_inventory_on_exit do
+    ExUnit.Callbacks.on_exit(fn ->
+      for prefix <- [
+            "topology/hosts/",
+            "topology/connections/",
+            "topology/vms/",
+            "topology/clusters/"
+          ],
+          {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, prefix)) do
+        EKV.delete(:svmm_cluster, key)
+      end
+    end)
+  end
 end

@@ -18,7 +18,13 @@ defmodule Svmm.Agents.Registry do
 
   @spec touch(String.t(), map(), GenServer.server()) :: :ok
   def touch(agent_id, payload \\ %{}, server \\ @name) do
-    GenServer.cast(server, {:touch, agent_id, payload, DateTime.utc_now()})
+    touch_at(agent_id, payload, DateTime.utc_now(), server)
+  end
+
+  @doc "Like `touch/3` with an explicit timestamp (the time the event was received)."
+  @spec touch_at(String.t(), map(), DateTime.t(), GenServer.server()) :: :ok
+  def touch_at(agent_id, payload, %DateTime{} = at, server \\ @name) do
+    GenServer.cast(server, {:touch, agent_id, payload, at})
   end
 
   @spec mark_offline(String.t(), term(), GenServer.server()) :: :ok

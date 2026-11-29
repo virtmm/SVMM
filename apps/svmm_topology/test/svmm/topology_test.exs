@@ -1,0 +1,219 @@
+defmodule Svmm.TopologyTest do
+  use ExUnit.Case, async: false
+
+  alias Svmm.Topology
+
+  @now ~U[2026-01-01 12:00:00Z]
+
+  setup do
+    on_exit(fn ->
+      for prefix <- [
+            "topology/hosts/",
+            "topology/connections/",
+            "topology/vms/",
+            "topology/clusters/"
+          ],
+          {key, _v, _vsn} <- Enum.to_list(EKV.scan(:topology_test, prefix)) do
+        EKV.delete(:topology_test, key)
+      end
+    end)
+
+    :ok
+  end
+
+  defp registration(host, type \\ :system, extra \\ %{}) do
+    %{
+      connection_type: type,
+      user: if(type == :session, do: "alice", else: ""),
+      agent_version: "0.2.0",
+      host:
+        Map.merge(
+          %{
+            uuid: host,
+            hostname: "kvm-" <> host,
+            os: %{name: "linux", version: "Fedora 42", kernel: "6.14"},
+            cpu_model: "EPYC",
+            cpu_count: 16,
+            memory_bytes: 64 * 1024 * 1024 * 1024,
+            nics: [%{name: "eno1", mac: "aa:bb", link_up: true, addresses: ["10.0.0.2/24"]}]
+          },
+          extra
+        )
+    }
+  end
+
+  defp vm(uuid, attrs \\ %{}) do
+    Map.merge(
+      %{
+        uuid: uuid,
+        name: "vm-" <> uuid,
+        vcpus: 2,
+        memory_bytes: 2048,
+        xml: "<domain>#{uuid}</domain>"
+      },
+      attrs
+    )
+  end
+
+  describe "clusters" do
+    test "create, rename, list and name rules" do
+      assert {:ok, c} = Topology.create_cluster("  Prod  ")
+      assert c.name == "Prod"
+      assert {:error, :duplicate_name} = Topology.create_cluster("prod")
+      assert {:error, :blank_name} = Topology.create_cluster("   ")
+      assert {:error, :blank_name} = Topology.create_cluster(nil)
+
+      assert {:ok, renamed} = Topology.rename_cluster(c.id, "Production")
+      assert renamed.name == "Production"
+      assert {:ok, _same} = Topology.rename_cluster(c.id, "Production")
+      assert {:error, :not_found} = Topology.rename_cluster("nope", "x")
+      assert [%{name: "Production"}] = Topology.list_clusters()
+    end
+
+    test "delete only when empty" do
+      {:ok, c} = Topology.create_cluster("Lab")
+      :ok = Topology.register("a1", registration("h1"), @now)
+      :ok = Topology.assign_host("h1", c.id)
+
+      assert {:error, :not_empty} = Topology.delete_cluster(c.id)
+      :ok = Topology.assign_host("h1", nil)
+      assert :ok = Topology.delete_cluster(c.id)
+      assert {:error, :not_found} = Topology.delete_cluster(c.id)
+    end
+
+    test "assign_host validates host and cluster" do
+      assert {:error, :host_not_found} = Topology.assign_host("missing", nil)
+      :ok = Topology.register("a1", registration("h1"), @now)
+      assert {:error, :cluster_not_found} = Topology.assign_host("h1", "missing")
+    end
+  end
+
+  describe "registration" do
+    test "new host is Unassigned and keeps its hardware" do
+      assert :ok = Topology.register("a1", registration("h1"), @now)
+      host = Topology.get_host("h1")
+
+      assert host.cluster_id == nil
+      assert host.cpu_count == 16
+      assert [%{name: "eno1"}] = host.nics
+      assert host.first_seen == @now
+
+      assert %{host_uuid: "h1", connection_type: :system} = Topology.get_connection("a1")
+      refute Map.has_key?(Topology.get_connection("a1"), :last_seen)
+    end
+
+    test "re-registration keeps the cluster and first_seen, and updates hardware" do
+      {:ok, c} = Topology.create_cluster("Lab")
+      :ok = Topology.register("a1", registration("h1"), @now)
+      :ok = Topology.assign_host("h1", c.id)
+      later = DateTime.add(@now, 60, :second)
+      :ok = Topology.register("a1", registration("h1", :system, %{cpu_count: 32}), later)
+
+      host = Topology.get_host("h1")
+      assert host.cluster_id == c.id
+      assert host.cpu_count == 32
+      assert host.first_seen == @now
+    end
+
+    test "an identical registration writes and broadcasts nothing" do
+      :ok = Topology.register("a1", registration("h1"), @now)
+      Topology.subscribe()
+      :ok = Topology.register("a1", registration("h1"), DateTime.add(@now, 600, :second))
+      refute_receive :topology_changed, 100
+    end
+
+    test "system and session agents of one machine share a host" do
+      :ok = Topology.register("a-sys", registration("h1"), @now)
+      :ok = Topology.register("a-ses", registration("h1", :session), @now)
+
+      assert [_one] = Topology.list_hosts()
+      assert length(Topology.list_connections()) == 2
+    end
+
+    test "rejects registration without host uuid" do
+      assert {:error, :invalid_registration} = Topology.register("a", %{host: %{uuid: ""}}, @now)
+      assert {:error, :invalid_registration} = Topology.register("a", %{host: nil}, @now)
+    end
+  end
+
+  describe "vms" do
+    test "created, updated and unchanged" do
+      assert {:ok, :created} = Topology.put_vm("a1", vm("v1"), @now)
+      assert {:ok, :unchanged} = Topology.put_vm("a1", vm("v1"), DateTime.add(@now, 5, :second))
+      assert Topology.get_vm("a1", "v1").updated_at == @now
+
+      later = DateTime.add(@now, 10, :second)
+      assert {:ok, :updated} = Topology.put_vm("a1", vm("v1", %{xml: "<new/>"}), later)
+      assert %{xml: "<new/>", updated_at: ^later} = Topology.get_vm("a1", "v1")
+      refute Map.has_key?(Topology.get_vm("a1", "v1"), :state)
+    end
+
+    test "unchanged definitions do not broadcast" do
+      {:ok, :created} = Topology.put_vm("a1", vm("v1"), @now)
+      Topology.subscribe()
+      {:ok, :unchanged} = Topology.put_vm("a1", vm("v1"), @now)
+      refute_receive :topology_changed, 100
+    end
+
+    test "delete" do
+      {:ok, :created} = Topology.put_vm("a1", vm("v1"), @now)
+      assert :ok = Topology.delete_vm("a1", "v1")
+      assert Topology.get_vm("a1", "v1") == nil
+    end
+
+    test "sync removes this connection's VMs that are not listed and reports them" do
+      for id <- ["v1", "v2"], do: Topology.put_vm("a1", vm(id), @now)
+      Topology.put_vm("a2", vm("v9"), @now)
+
+      assert ["v2"] = Topology.sync_vms("a1", ["v1"])
+      assert [] = Topology.sync_vms("a1", ["v1"])
+
+      uuids = Topology.list_vms() |> Enum.map(& &1.uuid) |> Enum.sort()
+      assert uuids == ["v1", "v9"]
+    end
+
+    test "invalid vm is rejected" do
+      assert {:error, :invalid_vm} = Topology.put_vm("a1", %{uuid: ""}, @now)
+    end
+  end
+
+  describe "report" do
+    test "totals, hosts per cluster and VM counts" do
+      {:ok, lab} = Topology.create_cluster("Lab")
+      {:ok, _empty} = Topology.create_cluster("Empty")
+      :ok = Topology.register("a1", registration("h1"), @now)
+      :ok = Topology.register("a1s", registration("h1", :session), @now)
+      :ok = Topology.register("a2", registration("h2"), @now)
+      :ok = Topology.assign_host("h1", lab.id)
+      Topology.put_vm("a1", vm("v1"), @now)
+      Topology.put_vm("a1s", vm("v2"), @now)
+      Topology.put_vm("a2", vm("v3"), @now)
+
+      report = Topology.report()
+      assert %{clusters: 2, hosts: 2, connections: 3, vms: 3} = report.totals
+      assert %{system: 2, session: 1} = report.connections_by_type
+
+      assert [unassigned, empty, lab_entry] = report.clusters
+      assert %{id: nil, name: "Unassigned", host_count: 1, vm_count: 1} = unassigned
+      assert %{name: "Empty", host_count: 0, vm_count: 0, hosts: []} = empty
+
+      assert %{
+               name: "Lab",
+               host_count: 1,
+               vm_count: 2,
+               hosts: [%{uuid: "h1", hostname: "kvm-h1"}]
+             } = lab_entry
+    end
+
+    test "empty topology" do
+      assert %{totals: %{hosts: 0, vms: 0, clusters: 0}, clusters: [%{id: nil, host_count: 0}]} =
+               Topology.report()
+    end
+  end
+
+  test "changes broadcast :topology_changed" do
+    Topology.subscribe()
+    {:ok, _} = Topology.create_cluster("Lab")
+    assert_receive :topology_changed
+  end
+end

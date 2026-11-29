@@ -7,22 +7,22 @@ defmodule Svmm.Grpc.AgentServer do
   handed to `Svmm.Agents.Ingress`. Unknown event types are logged and dropped so a
   newer agent never breaks an older server.
 
-  Outbound events (commands) are not defined in the contract yet: a command pushed by
-  `Svmm.Grpc.CommandDispatcher` is logged and dropped until its message is added to
-  `svmm-proto`.
+  Outbound events are commands: one pushed by `Svmm.Grpc.CommandDispatcher` is
+  encoded by `Svmm.Grpc.CommandEncoder` and sent on this stream, and the agent's
+  `command_result` comes back as an ordinary inbound event.
   """
   use GRPC.Server, service: Svmm.Agent.V1.AgentService.Service
   require Logger
 
   alias Io.Cloudevents.V1.CloudEvent
-  alias Svmm.Agents.{Event, Ingress, Registry}
-  alias Svmm.Grpc.CommandDispatcher
+  alias Svmm.Agents.{Commands, Event, Ingress, Registry}
+  alias Svmm.Grpc.{CommandDispatcher, CommandEncoder, Payload}
   alias SvmmProto.Events
 
   @source_prefix "svmm-agent/"
 
   @spec connect(Enumerable.t(), GRPC.Server.Stream.t()) :: :ok
-  def connect(req_enum, _stream) do
+  def connect(req_enum, stream) do
     handler = self()
 
     reader =
@@ -32,23 +32,20 @@ defmodule Svmm.Grpc.AgentServer do
       end)
 
     try do
-      loop(nil)
+      loop(nil, stream)
     after
       Task.shutdown(reader, :brutal_kill)
     end
   end
 
-  defp loop(agent_id) do
+  defp loop(agent_id, stream) do
     receive do
       {:cloud_event, %CloudEvent{} = ev} ->
-        loop(handle_event(ev, agent_id))
+        loop(handle_event(ev, agent_id), stream)
 
       {:push_command, cmd} ->
-        Logger.warning(
-          "Dropping command #{inspect(cmd.action)}: no command message in svmm-proto yet"
-        )
-
-        loop(agent_id)
+        push_command(cmd, agent_id, stream)
+        loop(agent_id, stream)
 
       :client_finished ->
         disconnected(agent_id)
@@ -57,7 +54,26 @@ defmodule Svmm.Grpc.AgentServer do
         disconnected(agent_id)
 
       {ref, _result} when is_reference(ref) ->
-        loop(agent_id)
+        loop(agent_id, stream)
+    end
+  end
+
+  # Runs in the stream's own process, the only one allowed to reply on it.
+  defp push_command(cmd, agent_id, stream) do
+    case CommandEncoder.to_cloud_event(cmd) do
+      {:ok, event} ->
+        GRPC.Server.send_reply(stream, event)
+
+      {:error, reason} ->
+        Logger.warning("Cannot send command #{inspect(cmd.action)} to #{agent_id}: #{reason}")
+
+        # It never left the server, so do not leave it pending until the TTL.
+        Commands.complete(cmd.id, agent_id, %{
+          status: :error,
+          error_code: :unsupported,
+          message: "server cannot encode this command",
+          data: %{}
+        })
     end
   end
 
@@ -76,23 +92,59 @@ defmodule Svmm.Grpc.AgentServer do
   end
 
   defp dispatch(%CloudEvent{type: type} = ev, agent_id) do
-    if type == Events.type_heartbeat() do
-      case Events.parse_heartbeat(ev) do
-        {:ok, hb} ->
-          Ingress.handle(%Event{
-            kind: :heartbeat,
-            agent_id: agent_id,
-            payload: %{agent_version: hb.agent_version, sent_at: hb.sent_at},
-            received_at: DateTime.utc_now()
-          })
+    case decode(type, ev) do
+      :unsupported ->
+        Logger.info("Ignoring unsupported event type #{inspect(type)} from #{agent_id}")
 
-        {:error, reason} ->
-          Logger.warning("Bad heartbeat from #{agent_id}: #{inspect(reason)}")
-      end
-    else
-      Logger.info("Ignoring unsupported event type #{inspect(type)} from #{agent_id}")
+      {:ok, kind, payload} ->
+        Ingress.handle(%Event{
+          kind: kind,
+          agent_id: agent_id,
+          payload: payload,
+          received_at: DateTime.utc_now()
+        })
+
+      {:error, reason} ->
+        Logger.warning("Bad #{type} event from #{agent_id}: #{inspect(reason)}")
     end
   end
+
+  defp decode(type, ev) do
+    cond do
+      type == Events.type_heartbeat() ->
+        ev |> Events.parse_heartbeat() |> wrap(:heartbeat)
+
+      type == Events.type_registration() ->
+        ev |> Events.parse_registration() |> wrap(:registration)
+
+      type == Events.type_vm() ->
+        ev |> Events.parse_vm() |> wrap(:vm)
+
+      type == Events.type_vm_sync_complete() ->
+        ev |> Events.parse_vm_sync_complete() |> wrap(:vm_sync_complete)
+
+      type == Events.type_command_result() ->
+        decode_result(ev)
+
+      true ->
+        :unsupported
+    end
+  end
+
+  # A result is only meaningful with the id of the command it answers.
+  defp decode_result(ev) do
+    with {:ok, msg} <- Events.parse_command_result(ev),
+         id when is_binary(id) and id != "" <- Events.correlation_id(ev) do
+      {:ok, :command_result,
+       :command_result |> Payload.from_proto(msg) |> Map.put(:command_id, id)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :missing_correlation_id}
+    end
+  end
+
+  defp wrap({:ok, msg}, kind), do: {:ok, kind, Payload.from_proto(kind, msg)}
+  defp wrap({:error, _} = error, _kind), do: error
 
   defp disconnected(nil), do: :ok
 

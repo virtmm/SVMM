@@ -39,6 +39,7 @@ defmodule Svmm.MixProject do
 
   defp deps do
     [
+      {:svmm_topology, in_umbrella: true},
       {:libcluster, "~> 3.4"},
       {:phoenix_pubsub, "~> 2.1"},
       {:durable_server, "~> 0.1.4"},

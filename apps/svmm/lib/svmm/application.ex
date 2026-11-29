@@ -30,7 +30,8 @@ defmodule Svmm.Application do
     # Recovers from EKV refusing stale on-disk data (see Svmm.StaleStartup).
     case Svmm.StaleStartup.start(start_tree, config) do
       {:ok, pid} ->
-        if role == :primary, do: start_primary_services()
+        # Credentials live in EKV; only the primary writes them.
+        if role == :primary, do: Svmm.Auth.EKVBackend.bootstrap()
         {:ok, pid}
 
       {:error, {:stale_db_refused, message}} ->
@@ -53,22 +54,6 @@ defmodule Svmm.Application do
             config: [hosts: [:"primary@#{addr}"]]
           ]
         ]
-    end
-  end
-
-  # A primary without its domain servers cannot do its job (and would serve the
-  # web UI over missing state), so a failure here aborts boot instead of being
-  # logged and ignored.
-  defp start_primary_services do
-    case DurableServer.Supervisor.ensure_started_child(
-           Svmm.DurableServer.Supervisor,
-           {Svmm.Hosts, key: Svmm.Hosts.topic(), initial_state: %{hosts: []}}
-         ) do
-      {:ok, _} ->
-        :ok
-
-      {:error, reason} ->
-        raise "Failed to start Svmm.Hosts durable server: #{inspect(reason)}"
     end
   end
 
@@ -111,7 +96,9 @@ defmodule Svmm.Application do
     base_children = [
       {Cluster.Supervisor, [topologies(config), [name: Svmm.ClusterSupervisor]]},
       {Phoenix.PubSub, name: Svmm.PubSub},
-      {Svmm.Agents.Registry, []}
+      {Svmm.Agents.Registry, []},
+      {Svmm.Agents.VmStates, []},
+      {Svmm.Agents.Commands, []}
     ]
 
     base_children ++ role_children(role, config, ekv_overrides)

@@ -1,0 +1,40 @@
+<Layouts.flash_group flash={@flash} />
+<main class="min-h-screen flex items-center justify-center px-4">
+  <div class="w-full max-w-sm rounded-xl border border-base-300 bg-base-100 p-8 shadow-sm">
+    <h1 class="text-xl font-semibold">SVMM</h1>
+    <p class="mt-1 text-sm text-base-content/60">Log in to manage your virtual machines.</p>
+
+    <p :if={@error} id="login-error" class="mt-4 text-sm text-error">{@error}</p>
+
+    <.form for={%{}} as={:user} action={~p"/login"} id="login-form" class="mt-6 space-y-4">
+      <div>
+        <label for="user_username" class="block text-sm font-medium">Username</label>
+        <input
+          type="text"
+          name="user[username]"
+          id="user_username"
+          autocomplete="username"
+          required
+          class="mt-1 w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2 text-sm"
+        />
+      </div>
+      <div>
+        <label for="user_password" class="block text-sm font-medium">Password</label>
+        <input
+          type="password"
+          name="user[password]"
+          id="user_password"
+          autocomplete="current-password"
+          required
+          class="mt-1 w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2 text-sm"
+        />
+      </div>
+      <button
+        type="submit"
+        class="w-full rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-content"
+      >
+        Log in
+      </button>
+    </.form>
+  </div>
+</main>

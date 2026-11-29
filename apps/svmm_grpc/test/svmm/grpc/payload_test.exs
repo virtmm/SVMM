@@ -1,0 +1,106 @@
+defmodule Svmm.Grpc.PayloadTest do
+  use ExUnit.Case, async: true
+
+  alias Svmm.Agent.V1.{HostHardware, NetworkInterface, OperatingSystem, Registration, Vm}
+  alias Svmm.Agent.V1.{Heartbeat, VmSyncComplete}
+  alias Svmm.Grpc.Payload
+
+  test "registration maps enums, hardware and nics" do
+    reg = %Registration{
+      connection_type: :CONNECTION_TYPE_SESSION,
+      user: "alice",
+      agent_version: "1",
+      host: %HostHardware{
+        uuid: "u",
+        os: %OperatingSystem{name: "linux", version: "F42", kernel: "6"},
+        nics: [%NetworkInterface{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
+      }
+    }
+
+    assert %{
+             connection_type: :session,
+             user: "alice",
+             host: %{
+               uuid: "u",
+               os: %{name: "linux", kernel: "6"},
+               nics: [%{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
+             }
+           } = Payload.from_proto(:registration, reg)
+  end
+
+  test "unspecified connection type and missing host fall back" do
+    assert %{connection_type: :system, host: nil} =
+             Payload.from_proto(:registration, %Registration{})
+
+    assert %{os: %{}} =
+             Payload.from_proto(:registration, %Registration{host: %HostHardware{uuid: "u"}}).host
+  end
+
+  test "vm maps change, state and observed_at" do
+    vm = %Vm{
+      change: :CHANGE_REMOVED,
+      uuid: "v",
+      state: :STATE_PMSUSPENDED,
+      observed_at: %Google.Protobuf.Timestamp{seconds: 1_700_000_000, nanos: 5000}
+    }
+
+    assert %{change: :removed, state: :pmsuspended, observed_at: %DateTime{} = at} =
+             Payload.from_proto(:vm, vm)
+
+    assert DateTime.to_unix(at) == 1_700_000_000
+
+    assert %{change: :modified, state: :unknown, observed_at: nil} =
+             Payload.from_proto(:vm, %Vm{})
+  end
+
+  test "all vm states" do
+    for {proto, atom} <- [
+          STATE_RUNNING: :running,
+          STATE_BLOCKED: :blocked,
+          STATE_PAUSED: :paused,
+          STATE_SHUTDOWN: :shutdown,
+          STATE_SHUTOFF: :shutoff,
+          STATE_CRASHED: :crashed
+        ] do
+      assert %{state: ^atom} = Payload.from_proto(:vm, %Vm{state: proto})
+    end
+
+    assert %{change: :added} = Payload.from_proto(:vm, %Vm{change: :CHANGE_ADDED})
+  end
+
+  test "heartbeat and sync complete" do
+    assert %{agent_version: "1"} = Payload.from_proto(:heartbeat, %Heartbeat{agent_version: "1"})
+
+    assert %{vm_uuids: ["a"]} =
+             Payload.from_proto(:vm_sync_complete, %VmSyncComplete{vm_uuids: ["a"]})
+  end
+
+  test "command result maps status and error codes" do
+    alias Svmm.Agent.V1.CommandResult
+
+    assert %{status: :ok, error_code: nil, data: %{"echo" => "x"}} =
+             Payload.from_proto(:command_result, %CommandResult{
+               status: :STATUS_OK,
+               data: %{"echo" => "x"}
+             })
+
+    for {proto, atom} <- [
+          ERROR_CODE_NOT_FOUND: :not_found,
+          ERROR_CODE_INVALID_PARAMS: :invalid_params,
+          ERROR_CODE_HYPERVISOR_ERROR: :hypervisor_error,
+          ERROR_CODE_UNSUPPORTED: :unsupported,
+          ERROR_CODE_TIMEOUT: :timeout,
+          ERROR_CODE_INTERNAL: :internal
+        ] do
+      assert %{status: :error, error_code: ^atom, message: "m"} =
+               Payload.from_proto(:command_result, %CommandResult{
+                 status: :STATUS_ERROR,
+                 error_code: proto,
+                 message: "m"
+               })
+    end
+
+    assert %{status: :error, error_code: nil} =
+             Payload.from_proto(:command_result, %CommandResult{})
+  end
+end
