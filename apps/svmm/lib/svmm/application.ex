@@ -16,6 +16,7 @@ defmodule Svmm.Application do
     role = Svmm.Config.node_role(config)
 
     setup_distribution(config)
+    Svmm.Startup.log(config)
 
     if role == :primary do
       verify_no_existing_primary(config)

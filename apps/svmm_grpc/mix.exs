@@ -34,7 +34,7 @@ defmodule SvmmGrpc.MixProject do
       {:svmm, in_umbrella: true},
       # Wire contract shared with the Go agent. Local path while the repo is
       # unpublished; switch to:
-      #   {:svmm_proto, github: "propedeutica/svmm-proto", sparse: "elixir", tag: "v0.1.0"}
+      #   {:svmm_proto, github: "virtmm/svmm-proto", sparse: "elixir", tag: "v0.1.0"}
       {:svmm_proto, path: "../../../svmm-proto/elixir"},
       {:grpc_server, "~> 1.1"}
     ]

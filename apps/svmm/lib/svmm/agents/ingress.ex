@@ -13,8 +13,8 @@ defmodule Svmm.Agents.Ingress do
   Event kinds and payloads (adapters build these from their wire format):
 
     * `:heartbeat` - `%{agent_version, sent_at}`
-    * `:registration` - `%{connection_type: :system | :session, user, agent_version,
-      host: %{uuid, hostname, os: %{name, version, kernel}, cpu_model, cpu_count,
+    * `:registration` - `%{connection_type: :system | :session | :unknown, user, agent_version,
+      libvirt_status: :ok | :unavailable, libvirt_error, host: nil (libvirt down) | %{uuid, hostname, os: %{name, version, kernel}, cpu_model, cpu_count,
       memory_bytes, nics: [%{name, mac, link_up, addresses}]}}`
     * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
       memory_bytes, xml, observed_at}`

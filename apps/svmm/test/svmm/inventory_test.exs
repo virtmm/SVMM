@@ -70,6 +70,28 @@ defmodule Svmm.InventoryTest do
     )
   end
 
+  describe "agents without libvirt" do
+    test "are listed as host-less connections and counted", %{system: a, host: h, session: u} do
+      ingest(:registration, a, %{
+        host: nil,
+        connection_type: :unknown,
+        libvirt_status: :unavailable,
+        libvirt_error: "no socket"
+      })
+
+      register(u, h, :session)
+      _ = :sys.get_state(Svmm.Agents.Registry)
+
+      assert [%{agent_id: ^a, alive?: true, libvirt_status: :unavailable, host_uuid: nil}] =
+               Inventory.list_connections([host: :none], @now)
+
+      assert length(Inventory.list_connections([], @now)) == 2
+
+      assert %{connections: 2, alive_connections: 2, libvirt_down: 1, hosts: 1} =
+               Inventory.counts(@now)
+    end
+  end
+
   describe "hosts and liveness (runtime layer)" do
     test "a registered host is alive until the threshold", %{host: h, system: a} do
       register(a, h)

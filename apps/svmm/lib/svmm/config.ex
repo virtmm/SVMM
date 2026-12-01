@@ -36,7 +36,6 @@ defmodule Svmm.Config do
     file_config =
       case find_config_file() do
         {:ok, path} ->
-          Logger.info("Loading config from #{path}")
           parse_file(path)
 
         :none ->
@@ -159,6 +158,18 @@ defmodule Svmm.Config do
   defp config_paths do
     [Path.expand("svmm.conf"), "/etc/svmm.conf"]
   end
+
+  @doc """
+  The configuration file in use, or `:none` when only environment variables and
+  defaults apply. `load/0` is called from several places, so it stays silent;
+  `Svmm.Startup` reports this once at boot.
+  """
+  @spec config_source() :: {:ok, String.t()} | :none
+  def config_source, do: find_config_file()
+
+  @doc "The locations searched for `svmm.conf`, in order."
+  @spec search_paths() :: [String.t()]
+  def search_paths, do: config_paths()
 
   defp find_config_file do
     Enum.find_value(config_paths(), :none, fn path ->

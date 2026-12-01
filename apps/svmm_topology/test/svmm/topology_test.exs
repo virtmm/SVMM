@@ -132,7 +132,37 @@ defmodule Svmm.TopologyTest do
 
     test "rejects registration without host uuid" do
       assert {:error, :invalid_registration} = Topology.register("a", %{host: %{uuid: ""}}, @now)
-      assert {:error, :invalid_registration} = Topology.register("a", %{host: nil}, @now)
+      assert {:error, :invalid_registration} = Topology.register("a", %{}, @now)
+    end
+
+    test "an agent without libvirt is stored as a connection with no host" do
+      down = %{
+        host: nil,
+        connection_type: :unknown,
+        libvirt_status: :unavailable,
+        libvirt_error: "no socket"
+      }
+
+      assert :ok = Topology.register("a1", down, @now)
+
+      assert %{host_uuid: nil, libvirt_status: :unavailable, libvirt_error: "no socket"} =
+               Topology.get_connection("a1")
+
+      assert Topology.list_hosts() == []
+      assert Topology.report().totals.connections == 1
+    end
+
+    test "when libvirt goes down the connection keeps its host and connection type" do
+      :ok = Topology.register("a1", registration("h1", :session), @now)
+
+      :ok =
+        Topology.register("a1", %{host: nil, connection_type: :unknown, libvirt_error: "x"}, @now)
+
+      assert %{host_uuid: "h1", connection_type: :session, libvirt_status: :unavailable} =
+               Topology.get_connection("a1")
+
+      :ok = Topology.register("a1", registration("h1", :session), @now)
+      assert %{libvirt_status: :ok, libvirt_error: ""} = Topology.get_connection("a1")
     end
   end
 

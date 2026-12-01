@@ -115,7 +115,12 @@ defmodule SvmmWeb.ServerLive do
             </li>
             <li class="flex justify-between px-4 py-2">
               <span>Agent connections</span>
-              <span class="tabular-nums">{@topology.connections}</span>
+              <span class="tabular-nums">
+                {@counts.alive_connections} alive / {@counts.connections}
+                <span :if={@counts.libvirt_down > 0} class="text-warning">
+                  ({@counts.libvirt_down} without libvirt)
+                </span>
+              </span>
             </li>
             <li class="flex justify-between px-4 py-2">
               <.link navigate={~p"/vms"} class="hover:underline">VMs</.link>

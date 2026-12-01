@@ -28,8 +28,27 @@ defmodule Svmm.Grpc.PayloadTest do
            } = Payload.from_proto(:registration, reg)
   end
 
-  test "unspecified connection type and missing host fall back" do
-    assert %{connection_type: :system, host: nil} =
+  test "libvirt status is mapped; an agent without libvirt has no host and an unknown type" do
+    down = %Registration{libvirt_status: :LIBVIRT_STATUS_UNAVAILABLE, libvirt_error: "no socket"}
+
+    assert %{
+             connection_type: :unknown,
+             libvirt_status: :unavailable,
+             libvirt_error: "no socket",
+             host: nil
+           } = Payload.from_proto(:registration, down)
+
+    ok = %Registration{libvirt_status: :LIBVIRT_STATUS_OK, host: %HostHardware{uuid: "u"}}
+
+    assert %{libvirt_status: :ok, connection_type: :system} =
+             Payload.from_proto(:registration, ok)
+  end
+
+  test "agents that predate the libvirt status: a host means libvirt works" do
+    assert %{libvirt_status: :ok} =
+             Payload.from_proto(:registration, %Registration{host: %HostHardware{uuid: "u"}})
+
+    assert %{libvirt_status: :unavailable, host: nil} =
              Payload.from_proto(:registration, %Registration{})
 
     assert %{os: %{}} =

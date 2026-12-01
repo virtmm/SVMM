@@ -140,6 +140,29 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#host-h1 td:nth-child(8)", "1")
     end
 
+    test "an agent without libvirt shows under agents without a host", %{conn: conn} do
+      Ingress.handle(%Event{
+        kind: :registration,
+        agent_id: "svma-nolibvirt",
+        received_at: DateTime.utc_now(),
+        payload: %{
+          host: nil,
+          connection_type: :unknown,
+          libvirt_status: :unavailable,
+          libvirt_error: "no socket",
+          agent_version: "0.2.0"
+        }
+      })
+
+      {:ok, view, _} = live(conn, ~p"/hosts")
+      html = render(view)
+      assert has_element?(view, "#hostless-svma-nolibvirt")
+      assert html =~ "no socket"
+
+      {:ok, server, _} = live(conn, ~p"/")
+      assert render(server) =~ "1 without libvirt"
+    end
+
     test "flags a session-only host as limited visibility", %{conn: conn} do
       register("a1", "h1", type: :session, user: "alice")
       {:ok, view, _} = live(conn, ~p"/hosts")

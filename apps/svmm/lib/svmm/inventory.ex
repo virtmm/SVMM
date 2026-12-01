@@ -55,6 +55,22 @@ defmodule Svmm.Inventory do
     end
   end
 
+  @doc """
+  Every agent connection with its liveness, host name and libvirt status.
+  With `host: :none` only the connections that have no host (libvirt never worked).
+  """
+  @spec list_connections(keyword(), DateTime.t()) :: [map()]
+  def list_connections(opts \\ [], now \\ DateTime.utc_now()) do
+    ctx = context(now)
+
+    ctx.connections
+    |> Enum.map(&connection_view(&1, ctx))
+    |> then(fn conns ->
+      if opts[:host] == :none, do: Enum.filter(conns, &is_nil(&1.host_uuid)), else: conns
+    end)
+    |> Enum.sort_by(& &1.agent_id)
+  end
+
   @doc "One row per cluster plus Unassigned, with host, alive-host and VM counts."
   @spec cluster_summaries(DateTime.t()) :: [map()]
   def cluster_summaries(now \\ DateTime.utc_now()) do
@@ -76,8 +92,13 @@ defmodule Svmm.Inventory do
     hosts = list_hosts(now)
     vms = list_vms(now)
 
+    connections = list_connections([], now)
+
     %{
       clusters: length(list_clusters()),
+      connections: length(connections),
+      alive_connections: Enum.count(connections, & &1.alive?),
+      libvirt_down: Enum.count(connections, &(&1.libvirt_status == :unavailable)),
       hosts: length(hosts),
       alive_hosts: Enum.count(hosts, & &1.alive?),
       vms: length(vms),
@@ -122,6 +143,8 @@ defmodule Svmm.Inventory do
     last_seen = Map.get(ctx.last_seen, conn.agent_id)
 
     conn
+    |> Map.put_new(:libvirt_status, :ok)
+    |> Map.put_new(:libvirt_error, "")
     |> Map.put(:last_seen, last_seen)
     |> Map.put(:alive?, Liveness.alive?(last_seen, ctx.now))
   end

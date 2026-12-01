@@ -15,6 +15,7 @@ defmodule SvmmWeb.HostLive.Index do
      |> assign(:clusters, Inventory.list_clusters())
      |> assign(:now, DateTime.utc_now())
      |> assign(:total, 0)
+     |> assign(:hostless, [])
      |> assign(:shown, 0)
      |> stream_configure(:hosts, dom_id: &"host-#{&1.uuid}")
      |> stream(:hosts, [])}
@@ -45,6 +46,7 @@ defmodule SvmmWeb.HostLive.Index do
     |> assign(:now, now)
     |> assign(:clusters, Inventory.list_clusters())
     |> assign(:total, length(all))
+    |> assign(:hostless, Inventory.list_connections([host: :none], now))
     |> assign(:shown, length(hosts))
     |> stream(:hosts, hosts, reset: true)
   end
@@ -160,6 +162,46 @@ defmodule SvmmWeb.HostLive.Index do
           </tbody>
         </table>
       </div>
+
+      <section :if={@hostless != []} class="mt-8" aria-labelledby="hostless-title">
+        <h2
+          id="hostless-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Agents without a host
+        </h2>
+        <div class="overflow-x-auto rounded-xl border border-base-300">
+          <table class="w-full text-sm" id="hostless-agents">
+            <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+              <tr>
+                <th class="px-4 py-2">Agent</th>
+                <th class="px-4 py-2">State</th>
+                <th class="px-4 py-2">Libvirt</th>
+                <th class="px-4 py-2">Last seen</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-base-300">
+              <tr :for={conn <- @hostless} id={"hostless-#{conn.agent_id}"}>
+                <td class="px-4 py-2 font-mono text-xs">
+                  {conn.agent_id}
+                  <div class="text-base-content/50">v{conn.agent_version}</div>
+                </td>
+                <td class="px-4 py-2"><.alive_badge alive={conn.alive?} /></td>
+                <td class="px-4 py-2 text-xs text-warning">
+                  unavailable
+                  <div :if={conn.libvirt_error != ""} class="text-base-content/60">
+                    {conn.libvirt_error}
+                  </div>
+                </td>
+                <td class="px-4 py-2 text-base-content/70">{Format.ago(conn.last_seen, @now)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="mt-2 text-xs text-base-content/50">
+          These agents are connected but libvirt does not work on their machine, so no host is known yet.
+        </p>
+      </section>
     </Layouts.app>
     """
   end

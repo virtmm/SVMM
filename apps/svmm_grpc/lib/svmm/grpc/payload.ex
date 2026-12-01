@@ -13,11 +13,16 @@ defmodule Svmm.Grpc.Payload do
     do: %{agent_version: hb.agent_version, sent_at: hb.sent_at}
 
   def from_proto(:registration, %Registration{} = reg) do
+    host = host(reg.host)
+    libvirt = libvirt_status(reg.libvirt_status, host)
+
     %{
-      connection_type: connection_type(reg.connection_type),
+      connection_type: connection_type(reg.connection_type, libvirt),
       user: reg.user,
       agent_version: reg.agent_version,
-      host: host(reg.host)
+      libvirt_status: libvirt,
+      libvirt_error: reg.libvirt_error,
+      host: host
     }
   end
 
@@ -78,8 +83,17 @@ defmodule Svmm.Grpc.Payload do
   defp nic(%NetworkInterface{} = n),
     do: %{name: n.name, mac: n.mac, link_up: n.link_up, addresses: n.addresses}
 
-  defp connection_type(:CONNECTION_TYPE_SESSION), do: :session
-  defp connection_type(_), do: :system
+  # An agent whose libvirt is down cannot say how it is connected.
+  defp connection_type(:CONNECTION_TYPE_SESSION, _libvirt), do: :session
+  defp connection_type(:CONNECTION_TYPE_SYSTEM, _libvirt), do: :system
+  defp connection_type(_, :unavailable), do: :unknown
+  defp connection_type(_, _), do: :system
+
+  defp libvirt_status(:LIBVIRT_STATUS_OK, _host), do: :ok
+  defp libvirt_status(:LIBVIRT_STATUS_UNAVAILABLE, _host), do: :unavailable
+  # Agents that predate the field: a host means libvirt answered.
+  defp libvirt_status(_, nil), do: :unavailable
+  defp libvirt_status(_, _host), do: :ok
 
   defp change(:CHANGE_ADDED), do: :added
   defp change(:CHANGE_REMOVED), do: :removed

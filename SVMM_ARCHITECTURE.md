@@ -60,7 +60,7 @@ defp deps do
     {:svmm, in_umbrella: true},
     # Shared wire contract (generated protobuf + CloudEvents helpers).
     # Local path until published; then:
-    #   {:svmm_proto, github: "propedeutica/svmm-proto", sparse: "elixir", tag: "vX.Y.Z"}
+    #   {:svmm_proto, github: "virtmm/svmm-proto", sparse: "elixir", tag: "vX.Y.Z"}
     {:svmm_proto, path: "../../../svmm-proto/elixir"},
     {:grpc_server, "~> 1.1"}
   ]
@@ -1046,7 +1046,7 @@ EKV keys:
 - `svmm/auth/users/<username>` → `%{password_hash: ..., roles: [...], created_at: ...}`
 - `svmm/auth/agents/<agent_id>` → `%{token_hash: ..., created_at: ...}`
 
-Exposes `bootstrap/0`, called from `start_primary_services/0`. It writes the initial admin password from `SVMM_ADMIN_PASSWORD` to EKV if no credentials exist yet. Bootstrap runs only on the primary; credentials replicate to replicas automatically via EKV observer mode.
+Exposes `bootstrap/0`, called from `start_primary_services/0`. It applies `SVMM_ADMIN_PASSWORD` to the `admin` user: it creates the user, or resets the password when it differs from the stored one. Without the variable an existing user is left unchanged. This override is a stopgap until a proper password management flow exists. Bootstrap runs only on the primary; credentials replicate to replicas automatically via EKV observer mode.
 
 ### OIDC backend (`apps/svmm/lib/svmm/auth/oidc_backend.ex`)
 
@@ -1080,8 +1080,8 @@ Channels over WebSocket was dropped, and so was AMQP: no message broker is used.
 transport can still be added as an adapter app, without touching the domain.
 
 The wire contract lives in its own repository, **`svmm-proto`**
-(`github.com/propedeutica/svmm-proto`), shared by this server and the Go agent
-**`svmm-agent`** (`github.com/propedeutica/svmm-agent`). Every message in both
+(`github.com/virtmm/svmm-proto`), shared by this server and the Go agent
+**`svmm-agent`** (`github.com/virtmm/svmm-agent`). Every message in both
 directions is a [CloudEvent](https://cloudevents.io/) in the protobuf format, sent on a
 single bidirectional RPC, `svmm.agent.v1.AgentService/Connect`. The message kind is the
 CloudEvent `type` and the payload is `proto_data`, so adding a message never changes the
@@ -1249,7 +1249,7 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | CloudEvent `type` | Direction | Payload | Maps to `%Event{}` |
 | --- | --- | --- | --- |
 | `io.svmm.agent.heartbeat.v1` | agent → server | `svmm.agent.v1.Heartbeat` (`sent_at`, `agent_version`) | `kind: :heartbeat`, `payload: %{agent_version, sent_at}` |
-| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, host hardware) | `kind: :registration`, `payload: %{connection_type, user, agent_version, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics}}` |
+| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics} \| nil}`. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
 | `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
 | `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
 

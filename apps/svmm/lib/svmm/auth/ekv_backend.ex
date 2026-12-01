@@ -8,8 +8,9 @@ defmodule Svmm.Auth.EKVBackend do
   `pbkdf2-sha256$<iterations>$<salt>$<hash>` (base64). The iteration count comes
   from `config :svmm, :password_iterations` (default 210000).
 
-  `bootstrap/0` creates the `admin` user from `SVMM_ADMIN_PASSWORD` on the
-  primary when it does not exist yet.
+  `bootstrap/0` makes the `admin` user's password follow `SVMM_ADMIN_PASSWORD`
+  on the primary: it creates the user, or resets the password when it differs.
+  Without the variable an existing user is left alone.
   """
   @behaviour Svmm.Auth
 
@@ -66,26 +67,45 @@ defmodule Svmm.Auth.EKVBackend do
   def put_user(_username, _password, _roles), do: {:error, :invalid}
 
   @doc """
-  Creates the `admin` user from `SVMM_ADMIN_PASSWORD` if it does not exist.
+  Applies `SVMM_ADMIN_PASSWORD` to the `admin` user.
 
-  Without the variable it fails loudly when `config :svmm, require_admin_password: true`
-  (set it in production) and otherwise only logs a warning.
+    * variable set, no `admin`: creates it
+    * variable set, `admin` exists with another password: replaces the password
+    * variable set, password already matches: does nothing
+    * variable unset, `admin` exists: keeps the stored password
+
+  Without the variable and without a user it fails loudly when
+  `config :svmm, require_admin_password: true` (set it in production) and
+  otherwise only logs a warning.
+
+  TODO: the variable overriding the stored password is a stopgap until there is a
+  proper password management flow; drop it then, or a changed password would be
+  reset on every start.
   """
   @spec bootstrap() :: :ok
   def bootstrap do
-    cond do
-      get_user("admin") ->
+    existing = EKV.get(@ekv, @prefix <> "admin")
+
+    case {admin_password(), existing} do
+      {nil, nil} ->
+        if Application.get_env(:svmm, :require_admin_password, false) do
+          raise "SVMM_ADMIN_PASSWORD must be set to create the admin user"
+        else
+          Logger.warning("No admin user and SVMM_ADMIN_PASSWORD is not set: nobody can log in")
+        end
+
+      {nil, _user} ->
         :ok
 
-      password = admin_password() ->
+      {password, nil} ->
         :ok = put_user("admin", password, ["admin"])
         Logger.info("Created the admin user")
 
-      Application.get_env(:svmm, :require_admin_password, false) ->
-        raise "SVMM_ADMIN_PASSWORD must be set to create the admin user"
-
-      true ->
-        Logger.warning("No admin user and SVMM_ADMIN_PASSWORD is not set: nobody can log in")
+      {password, %{password_hash: hash}} ->
+        unless verify(password, hash) do
+          :ok = put_user("admin", password, ["admin"])
+          Logger.info("Reset the admin password from SVMM_ADMIN_PASSWORD")
+        end
     end
 
     :ok

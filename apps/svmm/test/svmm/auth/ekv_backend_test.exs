@@ -76,14 +76,40 @@ defmodule Svmm.Auth.EKVBackendTest do
       end)
     end
 
-    test "creates admin from the configured password, once" do
+    test "creates admin from the configured password" do
       Application.put_env(:svmm, :admin_password, "first")
       assert :ok = EKVBackend.bootstrap()
       assert {:ok, _} = Auth.authenticate(%{"username" => "admin", "password" => "first"})
+    end
+
+    test "resets the password when the configured one differs" do
+      Application.put_env(:svmm, :admin_password, "first")
+      assert :ok = EKVBackend.bootstrap()
 
       Application.put_env(:svmm, :admin_password, "second")
       assert :ok = EKVBackend.bootstrap()
-      assert {:ok, _} = Auth.authenticate(%{"username" => "admin", "password" => "first"})
+      assert {:ok, _} = Auth.authenticate(%{"username" => "admin", "password" => "second"})
+
+      assert {:error, :invalid_credentials} =
+               Auth.authenticate(%{"username" => "admin", "password" => "first"})
+    end
+
+    test "leaves an unchanged password untouched" do
+      Application.put_env(:svmm, :admin_password, "same")
+      assert :ok = EKVBackend.bootstrap()
+      before = EKV.get(:svmm_cluster, "auth/users/admin")
+      assert :ok = EKVBackend.bootstrap()
+      assert EKV.get(:svmm_cluster, "auth/users/admin") == before
+    end
+
+    test "keeps the stored password when no password is configured" do
+      Application.put_env(:svmm, :admin_password, "kept")
+      assert :ok = EKVBackend.bootstrap()
+
+      Application.delete_env(:svmm, :admin_password)
+      System.delete_env("SVMM_ADMIN_PASSWORD")
+      assert :ok = EKVBackend.bootstrap()
+      assert {:ok, _} = Auth.authenticate(%{"username" => "admin", "password" => "kept"})
     end
 
     test "fails loudly when a password is required but missing" do

@@ -20,7 +20,7 @@ defmodule Svmm.Topology do
   | --- | --- |
   | `topology/clusters/<cluster_id>` | `%Svmm.Topology.Cluster{}` |
   | `topology/hosts/<host_uuid>` | host: hardware, `cluster_id`, `first_seen` |
-  | `topology/connections/<agent_id>` | connection: `host_uuid`, `connection_type`, `user`, `agent_version` |
+  | `topology/connections/<agent_id>` | connection: `host_uuid` (nil while libvirt has never worked), `connection_type`, `user`, `agent_version`, `libvirt_status`, `libvirt_error` |
   | `topology/vms/<agent_id>/<vm_uuid>` | VM definition: name, vCPUs, memory, raw `xml`, `updated_at` |
 
   The EKV instance is started by the application that embeds this one; its name is
@@ -113,6 +113,10 @@ defmodule Svmm.Topology do
   Records a registration: creates the host on first sight (Unassigned), keeps its
   cluster assignment afterwards, refreshes its hardware and upserts the connection.
   Writes nothing when neither changed.
+
+  A registration without a host (`libvirt_status: :unavailable`) still upserts the
+  connection, so the agent is known. The connection keeps the host it had before,
+  or has `host_uuid: nil` if it never had one.
   """
   @spec register(String.t(), map(), DateTime.t()) :: :ok | {:error, :invalid_registration}
   def register(agent_id, %{host: %{uuid: uuid} = hw} = payload, %DateTime{} = now)
@@ -136,7 +140,9 @@ defmodule Svmm.Topology do
       host_uuid: uuid,
       connection_type: Map.get(payload, :connection_type, :system),
       user: Map.get(payload, :user, ""),
-      agent_version: Map.get(payload, :agent_version, "")
+      agent_version: Map.get(payload, :agent_version, ""),
+      libvirt_status: :ok,
+      libvirt_error: ""
     }
 
     host_changed? = put_if_changed(@hosts <> uuid, host, previous)
@@ -145,7 +151,28 @@ defmodule Svmm.Topology do
     :ok
   end
 
+  def register(agent_id, %{host: nil} = payload, %DateTime{}) do
+    previous = get_connection(agent_id)
+
+    connection = %{
+      agent_id: agent_id,
+      host_uuid: previous && previous.host_uuid,
+      connection_type: previous_type(previous, payload),
+      user: Map.get(payload, :user, ""),
+      agent_version: Map.get(payload, :agent_version, ""),
+      libvirt_status: :unavailable,
+      libvirt_error: Map.get(payload, :libvirt_error, "")
+    }
+
+    if put_if_changed(@connections <> agent_id, connection, previous), do: changed()
+    :ok
+  end
+
   def register(_agent_id, _payload, _now), do: {:error, :invalid_registration}
+
+  # A down libvirt cannot tell how the agent connects: keep what was known.
+  defp previous_type(%{connection_type: type}, %{connection_type: :unknown}), do: type
+  defp previous_type(_previous, payload), do: Map.get(payload, :connection_type, :unknown)
 
   @spec get_host(String.t()) :: host() | nil
   def get_host(uuid), do: EKV.get(ekv(), @hosts <> uuid)

@@ -129,6 +129,9 @@ defmodule SvmmWeb.HostLive.Show do
                     <div :if={conn.connection_type == :session} class="text-xs text-warning">
                       limited visibility
                     </div>
+                    <div :if={conn.libvirt_status == :unavailable} class="text-xs text-warning">
+                      libvirt unavailable<span :if={conn.libvirt_error != ""}>: {conn.libvirt_error}</span>
+                    </div>
                   </td>
                   <td class="px-4 py-2"><.alive_badge alive={conn.alive?} /></td>
                   <td class="px-4 py-2 text-base-content/70">{Format.ago(conn.last_seen, @now)}</td>

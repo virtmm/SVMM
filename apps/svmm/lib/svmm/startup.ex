@@ -1,0 +1,159 @@
+defmodule Svmm.Startup do
+  @moduledoc """
+  Logs the effective configuration once at boot, so an operator sees at a glance
+  what this node is running with: config file, role, listeners and data folder.
+
+  Secrets (the Erlang cookie) are never printed, only whether one is set.
+  """
+  require Logger
+
+  @epmd_port 4369
+
+  @doc "Logs the startup summary at `:info` level."
+  @spec log(map()) :: :ok
+  def log(config) do
+    Logger.info(config |> summary() |> Enum.join("\n"))
+  end
+
+  @doc "The startup summary as a list of lines (pure apart from reading node state)."
+  @spec summary(map()) :: [String.t()]
+  def summary(config) do
+    role = Svmm.Config.node_role(config)
+
+    ["SVMM #{version()} starting"] ++
+      config_lines() ++
+      [
+        "  Server role:      #{role}",
+        "  Node:             #{node_line(config)}",
+        "  Data folder:      #{Svmm.Config.ekv_data_dir(config)}  " <>
+          "(EKV shards=#{Svmm.Config.ekv_shards(config)}, cluster_size=#{Svmm.Config.cluster_size(config)})"
+      ] ++
+      primary_line(config, role) ++
+      stale_line(config) ++
+      listener_lines(config, role)
+  end
+
+  defp config_lines do
+    case Svmm.Config.config_source() do
+      {:ok, path} ->
+        ["  Configuration:    Reading from folder #{Path.dirname(path)} (file #{path})"]
+
+      :none ->
+        [
+          "  Configuration:    no svmm.conf found in #{Enum.join(Svmm.Config.search_paths(), ", ")}; " <>
+            "using environment variables and defaults"
+        ]
+    end
+  end
+
+  defp node_line(config) do
+    cookie = if Svmm.Config.cookie(config), do: "cookie set", else: "no cookie configured"
+
+    if Node.alive?() do
+      "#{Node.self()} (#{cookie})"
+    else
+      "not distributed (#{cookie})"
+    end
+  end
+
+  defp primary_line(config, :replica) do
+    [
+      "  Replicating from: #{Svmm.Config.primary_address(config) || "(DNS_CLUSTER_QUERY not set)"}"
+    ]
+  end
+
+  defp primary_line(config, :primary) do
+    case Svmm.Config.primary_address(config) do
+      nil -> []
+      addr -> ["  Primary address:  #{addr}"]
+    end
+  end
+
+  defp stale_line(config) do
+    case config["EKV_STALE_STARTUP"] do
+      v when v in [nil, ""] -> []
+      v -> ["  Stale start:      EKV_STALE_STARTUP=#{v} (one start only)"]
+    end
+  end
+
+  defp listener_lines(config, role) do
+    ["  Listening:"] ++
+      server_to_server_lines() ++
+      grpc_lines(config, role) ++
+      http_lines(role)
+  end
+
+  defp server_to_server_lines do
+    if Node.alive?() do
+      host = Node.self() |> Atom.to_string() |> String.split("@") |> List.last()
+      dist = dist_port()
+      range = dist_range()
+
+      [
+        "    server-to-server: Erlang distribution on #{host}, EPMD port #{@epmd_port}, " <>
+          "node port #{dist || range || "(unknown)"}"
+      ]
+    else
+      ["    server-to-server: disabled (node is not distributed)"]
+    end
+  end
+
+  # The port this node registered with EPMD, if it can be found.
+  defp dist_port do
+    with {:ok, names} <- :net_adm.names(),
+         name =
+           Node.self() |> Atom.to_string() |> String.split("@") |> hd() |> String.to_charlist(),
+         {_, port} <- List.keyfind(names, name, 0) do
+      port
+    else
+      _ -> nil
+    end
+  end
+
+  defp dist_range do
+    with {:ok, min} <- :application.get_env(:kernel, :inet_dist_listen_min),
+         {:ok, max} <- :application.get_env(:kernel, :inet_dist_listen_max) do
+      "#{min}-#{max}"
+    else
+      _ -> nil
+    end
+  end
+
+  defp grpc_lines(config, role) do
+    cond do
+      not Svmm.Config.grpc_enabled?(config) ->
+        ["    gRPC (agents):    disabled (GRPC_ENABLED=false)"]
+
+      role != :primary ->
+        ["    gRPC (agents):    not listening (replica)"]
+
+      true ->
+        ["    gRPC (agents):    0.0.0.0:#{Svmm.Config.grpc_port(config)} (all interfaces)"]
+    end
+  end
+
+  defp http_lines(:replica), do: ["    HTTP (web/API):   not listening (replica)"]
+
+  defp http_lines(:primary) do
+    http = :svmm_web |> Application.get_env(SvmmWeb.Endpoint, []) |> Keyword.get(:http, [])
+    ip = http |> Keyword.get(:ip, {0, 0, 0, 0}) |> format_ip()
+    port = Keyword.get(http, :port, 4000)
+    ["    HTTP (web/API):   #{ip}:#{port}"]
+  end
+
+  defp format_ip(ip) when is_tuple(ip) do
+    case :inet.ntoa(ip) do
+      {:error, _} -> inspect(ip)
+      chars -> "#{chars}"
+    end
+  end
+
+  defp format_ip(other), do: inspect(other)
+
+  defp version do
+    case Application.spec(:svmm, :vsn) do
+      nil -> "unknown"
+      vsn -> to_string(vsn)
+    end
+  end
+end
