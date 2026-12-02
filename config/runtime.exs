@@ -7,8 +7,57 @@ import Config
 # any compile-time configuration in here, as it won't be applied.
 # The block below contains prod specific runtime configuration.
 
+# Settings come from the OS environment first, then from svmm.conf (searched in
+# ./svmm.conf, then /etc/svmm.conf, the same order and format as Svmm.Config).
+# Anything set in neither place keeps the default of the current environment:
+# dev and test need no secret or host, prod requires SECRET_KEY_BASE.
+# The file is not read in the test environment, so tests do not depend on the
+# machine they run on.
+file_config =
+  with true <- config_env() != :test,
+       path when is_binary(path) <-
+         Enum.find([Path.expand("svmm.conf"), "/etc/svmm.conf"], &File.exists?/1) do
+    path
+    |> File.read!()
+    |> String.split("\n")
+    |> Enum.reduce(%{}, fn line, acc ->
+      case String.split(String.trim(line), "=", parts: 2) do
+        ["#" <> _, _] -> acc
+        [key, value] when key != "" -> Map.put(acc, String.trim(key), String.trim(value))
+        _ -> acc
+      end
+    end)
+  else
+    _ -> %{}
+  end
+
+setting = fn key, default ->
+  case System.get_env(key) || Map.get(file_config, key) do
+    nil -> default
+    "" -> default
+    value -> value
+  end
+end
+
+# Address the web UI listens on, for dev and prod alike.
+#
+#   LISTEN_IP unset   dev: 127.0.0.1 (this machine only), prod: all interfaces
+#   LISTEN_IP=0.0.0.0 all IPv4 interfaces
+#   LISTEN_IP=::      all interfaces, IPv4 and IPv6
+#   LISTEN_IP=10.1.2.3 only that interface (use the server's external IP)
+#
+# runtime.exs runs after dev.exs, so this overrides the `ip:` set there.
+default_listen_ip = if config_env() == :prod, do: "::", else: "127.0.0.1"
+listen_ip_value = setting.("LISTEN_IP", default_listen_ip)
+
+listen_ip =
+  case :inet.parse_address(String.to_charlist(listen_ip_value)) do
+    {:ok, ip} -> ip
+    {:error, _} -> raise "LISTEN_IP is not a valid IP address: #{inspect(listen_ip_value)}"
+  end
+
 config :svmm_web, SvmmWeb.Endpoint,
-  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+  http: [ip: listen_ip, port: String.to_integer(setting.("PORT", "4000"))]
 
 if config_env() == :prod do
   # The secret key base is used to sign/encrypt cookies and other secrets.
@@ -17,23 +66,19 @@ if config_env() == :prod do
   # to check this value into version control, so we use an environment
   # variable instead.
   secret_key_base =
-    System.get_env("SECRET_KEY_BASE") ||
+    setting.("SECRET_KEY_BASE", nil) ||
       raise """
-      environment variable SECRET_KEY_BASE is missing.
+      SECRET_KEY_BASE is missing (set it in the environment or in svmm.conf).
       You can generate one by calling: mix phx.gen.secret
       """
 
   # Make it possiblle to configure the cluster and the host in an HA environment, using DNS records.
-  host = System.get_env("PHX_HOST") || System.get_env("DNS_CLUSTER_QUERY") || "localhost"
+  host = setting.("PHX_HOST", nil) || setting.("DNS_CLUSTER_QUERY", nil) || "localhost"
 
   config :svmm_web, SvmmWeb.Endpoint,
     url: [host: host],
     # TODO: look at notes to force HTTPS.
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
+    # The bind address comes from LISTEN_IP (see the top of this file).
     secret_key_base: secret_key_base
 
   # ## Using releases
@@ -78,7 +123,7 @@ if config_env() == :prod do
   #
   # Check `Plug.SSL` for all available options in `force_ssl`.
 
-  config :svmm, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
+  config :svmm, :dns_cluster_query, setting.("DNS_CLUSTER_QUERY", nil)
 
   # Node configuration - also read from svmm.conf
   # Only set if the env var is present, to avoid overwriting compile-time config (e.g. test)
@@ -93,7 +138,7 @@ if config_env() == :prod do
         # Path to the directory where the EKV database is stored
         {"EKV_DATA_DIR", :ekv_data_dir}
       ] do
-    if value = System.get_env(env_key) do
+    if value = setting.(env_key, nil) do
       config :svmm, [{app_key, value}]
     end
   end
