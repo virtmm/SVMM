@@ -1,9 +1,40 @@
 defmodule SvmmWeb.VmLive.Show do
-  @moduledoc "One VM: summary and the raw libvirt XML."
+  @moduledoc """
+  One VM: summary, power controls with the outcome of the commands sent, and the
+  raw libvirt XML.
+
+  The buttons offered follow the VM's power state. A press sends a command to the
+  scheduler (`SvmmScheduler.submit/2`), which picks the agent, and the page follows it on
+  `Svmm.Agents.Commands.topic/0`: pending, then done, failed or no answer.
+  """
   use SvmmWeb, :live_view
 
+  alias Svmm.Agents.Commands
   alias Svmm.Inventory
   alias SvmmWeb.{Format, XmlHighlight}
+
+  # Button name => {command action, params, label}, in the order they are shown.
+  @actions [
+    {"start", :start_vm, %{}, "Start"},
+    {"resume", :resume_vm, %{}, "Resume"},
+    {"pause", :pause_vm, %{}, "Pause"},
+    {"reboot", :reboot_vm, %{}, "Reboot"},
+    {"stop", :stop_vm, %{force: false}, "Shut down"},
+    {"force_stop", :stop_vm, %{force: true}, "Force off"}
+  ]
+
+  # Which buttons a power state allows.
+  @allowed %{
+    running: ~w(pause reboot stop force_stop),
+    blocked: ~w(pause reboot stop force_stop),
+    paused: ~w(resume force_stop),
+    shutdown: ~w(force_stop),
+    crashed: ~w(force_stop),
+    shutoff: ~w(start)
+  }
+
+  # How many past commands the page lists.
+  @history 5
 
   @impl true
   def mount(%{"agent_id" => agent_id, "uuid" => uuid}, _session, socket) do
@@ -12,12 +43,99 @@ defmodule SvmmWeb.VmLive.Show do
         {:ok, socket |> put_flash(:error, "VM not found") |> push_navigate(to: ~p"/vms")}
 
       _vm ->
-        {:ok, socket |> assign(agent_id: agent_id, uuid: uuid, page_title: "VM") |> load()}
+        if connected?(socket), do: Phoenix.PubSub.subscribe(Svmm.PubSub, Commands.topic())
+
+        {:ok,
+         socket
+         |> assign(agent_id: agent_id, uuid: uuid, page_title: "VM")
+         |> stream(:commands, [])
+         |> load()
+         |> load_commands()}
     end
   end
 
   @impl true
   def handle_info(:reload, socket), do: {:noreply, load(socket)}
+
+  def handle_info({:command_updated, %{agent_id: agent_id, params: params}}, socket) do
+    if agent_id == socket.assigns.agent_id and Map.get(params, :vm_uuid) == socket.assigns.uuid do
+      {:noreply, load_commands(socket)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_event("vm_action", %{"action" => name}, socket) do
+    %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
+
+    with {_name, action, params, label} <- List.keyfind(@actions, name, 0),
+         true <- vm.alive? and name in allowed(vm.effective_state),
+         false <- socket.assigns.pending? do
+      case SvmmScheduler.submit(action, Map.merge(params, %{vm_uuid: uuid, agent_id: agent_id})) do
+        {:ok, _id} -> {:noreply, socket}
+        {:error, reason} -> {:noreply, put_flash(socket, :error, send_error(label, reason))}
+      end
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That action is not available right now.")}
+    end
+  end
+
+  defp allowed(state), do: Map.get(@allowed, state, [])
+
+  defp send_error(label, :host_offline), do: "#{label} was not sent: the host is offline."
+  defp send_error(label, :vm_not_found), do: "#{label} was not sent: the VM no longer exists."
+
+  defp send_error(label, reason) when reason in [:not_connected, :no_transport],
+    do: "#{label} was not sent: the agent is not connected."
+
+  defp send_error(label, reason), do: "#{label} was not sent (#{inspect(reason)})."
+
+  # The commands sent to this VM, newest first.
+  defp load_commands(socket) do
+    %{agent_id: agent_id, uuid: uuid} = socket.assigns
+
+    commands =
+      agent_id
+      |> Commands.list()
+      |> Enum.filter(&(Map.get(&1.params, :vm_uuid) == uuid))
+      |> Enum.take(@history)
+
+    socket
+    |> assign(:pending?, Enum.any?(commands, &(&1.status == :pending)))
+    |> stream(:commands, commands, reset: true)
+  end
+
+  defp action_label(%{action: :stop_vm, params: %{force: true}}), do: "Force off"
+  defp action_label(%{action: :stop_vm}), do: "Shut down"
+
+  defp action_label(%{action: action}) do
+    case List.keyfind(@actions, action, 1) do
+      {_name, _action, _params, label} -> label
+      nil -> action |> Atom.to_string() |> String.replace("_", " ")
+    end
+  end
+
+  defp status_label(:pending), do: "pending"
+  defp status_label(:ok), do: "done"
+  defp status_label(:error), do: "failed"
+  defp status_label(:timeout), do: "no answer"
+
+  defp status_class(:pending), do: "bg-info/15 text-info animate-pulse"
+  defp status_class(:ok), do: "bg-success/15 text-success"
+  defp status_class(_failed), do: "bg-error/15 text-error"
+
+  defp failure_text(%{status: :error, result: result}) do
+    code = result |> Map.get(:error_code) |> to_string() |> String.replace("_", " ")
+
+    case Map.get(result, :message) do
+      msg when msg in [nil, ""] -> code
+      msg -> if code == "", do: msg, else: "#{code}: #{msg}"
+    end
+  end
+
+  defp failure_text(%{status: :timeout}), do: "The agent did not answer in time."
+  defp failure_text(_record), do: nil
 
   defp load(socket) do
     now = DateTime.utc_now()
@@ -38,12 +156,40 @@ defmodule SvmmWeb.VmLive.Show do
 
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :actions, @actions)
+
     ~H"""
     <Layouts.app flash={@flash} current_user={@current_user} active={:vms}>
       <.link navigate={~p"/vms"} class="text-sm text-base-content/60 hover:underline">&larr; VMs</.link>
 
       <.page_header title={@vm.name} subtitle={@vm.uuid}>
-        <:actions><.state_badge state={@vm.effective_state} /></:actions>
+        <:actions>
+          <div id="vm-actions" class="flex flex-wrap items-center gap-2">
+            <%= for {name, _action, _params, label} <- @actions, name in allowed(@vm.effective_state), @vm.alive? do %>
+              <button
+                type="button"
+                id={"vm-action-#{name}"}
+                phx-click="vm_action"
+                phx-value-action={name}
+                disabled={@pending? or @removed?}
+                data-confirm={
+                  if name in ~w(force_stop reboot),
+                    do: "#{label} #{@vm.name}? Unsaved work in the guest can be lost."
+                }
+                class={[
+                  "rounded-md border px-3 py-1 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  if(name == "force_stop",
+                    do: "border-error/40 text-error hover:bg-error/10",
+                    else: "border-base-300 hover:bg-base-200"
+                  )
+                ]}
+              >
+                {label}
+              </button>
+            <% end %>
+          </div>
+          <.state_badge state={@vm.effective_state} />
+        </:actions>
       </.page_header>
 
       <p
@@ -84,6 +230,46 @@ defmodule SvmmWeb.VmLive.Show do
       <p :if={!@vm.alive?} class="mt-3 text-sm text-base-content/60">
         The host is offline. Power state is unknown; the XML below is the last one reported.
       </p>
+
+      <section class="mt-8" aria-labelledby="commands-title">
+        <h2
+          id="commands-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Recent actions
+        </h2>
+        <ul
+          id="vm-commands"
+          phx-update="stream"
+          class="divide-y divide-base-300 rounded-xl border border-base-300 text-sm"
+        >
+          <li id="vm-commands-empty" class="hidden px-4 py-3 text-base-content/60 only:block">
+            No actions sent to this VM yet.
+          </li>
+          <li
+            :for={{id, cmd} <- @streams.commands}
+            id={id}
+            data-status={cmd.status}
+            class="flex flex-wrap items-center justify-between gap-2 px-4 py-2"
+          >
+            <div>
+              <span class="font-medium">{action_label(cmd)}</span>
+              <span :if={failure_text(cmd)} class="ml-2 text-base-content/70">
+                {failure_text(cmd)}
+              </span>
+            </div>
+            <div class="flex items-center gap-3 text-xs text-base-content/60">
+              <span>{Format.ago(cmd.sent_at, @now)}</span>
+              <span class={[
+                "inline-flex rounded-full px-2 py-0.5 font-medium",
+                status_class(cmd.status)
+              ]}>
+                {status_label(cmd.status)}
+              </span>
+            </div>
+          </li>
+        </ul>
+      </section>
 
       <section class="mt-8" aria-labelledby="xml-title">
         <div class="mb-2 flex items-center justify-between">

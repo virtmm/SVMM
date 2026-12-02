@@ -1153,7 +1153,7 @@ wire format.
 # apps/svmm/lib/svmm/agents/command.ex   (server → agent, outbound)
 defmodule Svmm.Agents.Command do
   @enforce_keys [:action]
-  defstruct [:action, params: %{}, id: nil]   # action: :start_vm | :stop_vm | :full_refresh
+  defstruct [:action, params: %{}, id: nil]   # action: :start_vm | :stop_vm | :reboot_vm | :pause_vm | :resume_vm | :full_refresh
   @type t :: %__MODULE__{action: atom(), params: map(), id: String.t() | nil}
 end
 
@@ -1242,6 +1242,15 @@ When integrating the external system that uses Commanded, add
 `Svmm.Agents.command/2` and reads SVMM's `"agents"` PubSub events back. SVMM core
 never imports `commanded`; the two systems meet only at this ACL.
 
+### 21.5a Actions go through the scheduler
+
+Callers (UI, REST API, CLI) never pick an agent. They call `SvmmScheduler.submit(action, params)`
+(`apps/svmm_scheduler`), which asks `SvmmScheduler.Placement` for the target, refuses work that
+cannot be placed (`:vm_not_found`, `:host_offline`, `:ambiguous_vm`) and only then calls
+`Svmm.Agents.command/3`. Today the target of every action is the agent that owns the VM. Creating a
+VM will choose a host in the same place, so no caller changes. `svmm_web` has a test that fails if it
+calls `Agents.command` itself.
+
 ### 21.6 Event reference
 
 The authoritative list is the table in `svmm-proto/README.md`. Implemented today:
@@ -1249,7 +1258,7 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | CloudEvent `type` | Direction | Payload | Maps to `%Event{}` |
 | --- | --- | --- | --- |
 | `io.svmm.agent.heartbeat.v1` | agent → server | `svmm.agent.v1.Heartbeat` (`sent_at`, `agent_version`) | `kind: :heartbeat`, `payload: %{agent_version, sent_at}` |
-| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics} \| nil}`. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
+| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware, host capabilities) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics, capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization, max_vcpus, guest_architectures, available_tools}} \| nil}`. Capabilities are stored with the host and shown on the host page. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
 | `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
 | `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
 
@@ -1262,6 +1271,9 @@ Commands (server → agent) and their result (agent → server):
 | `io.svmm.command.ping.v1` | server → agent | `PingCommand` (`echo`) | `Command` action `:ping`, params `%{echo}` |
 | `io.svmm.command.start_vm.v1` | server → agent | `StartVmCommand` (`vm_uuid`) | `:start_vm`, `%{vm_uuid}` |
 | `io.svmm.command.stop_vm.v1` | server → agent | `StopVmCommand` (`vm_uuid`, `force`) | `:stop_vm`, `%{vm_uuid, force}` |
+| `io.svmm.command.reboot_vm.v1` | server → agent | `RebootVmCommand` (`vm_uuid`) | `:reboot_vm`, `%{vm_uuid}` |
+| `io.svmm.command.pause_vm.v1` | server → agent | `PauseVmCommand` (`vm_uuid`) | `:pause_vm`, `%{vm_uuid}` |
+| `io.svmm.command.resume_vm.v1` | server → agent | `ResumeVmCommand` (`vm_uuid`) | `:resume_vm`, `%{vm_uuid}` |
 | `io.svmm.command.full_refresh.v1` | server → agent | `FullRefreshCommand` | `:full_refresh`, `%{}` |
 | `io.svmm.command.result.v1` | agent → server | `CommandResult` (`status`, `error_code`, `message`, `data`); `correlationid` = command id | `kind: :command_result`, `payload: %{command_id, status, error_code, message, data}` |
 

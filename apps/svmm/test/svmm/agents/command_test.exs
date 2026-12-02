@@ -4,7 +4,15 @@ defmodule Svmm.Agents.CommandTest do
   alias Svmm.Agents.Command
 
   test "lists the supported actions" do
-    assert Command.actions() == [:ping, :start_vm, :stop_vm, :full_refresh]
+    assert Command.actions() == [
+             :ping,
+             :start_vm,
+             :stop_vm,
+             :reboot_vm,
+             :pause_vm,
+             :resume_vm,
+             :full_refresh
+           ]
   end
 
   test "ping defaults to an empty echo" do
@@ -35,6 +43,16 @@ defmodule Svmm.Agents.CommandTest do
              Command.build("c1", :stop_vm, %{vm_uuid: "u", force: "yes"})
 
     assert {:error, :invalid_params} = Command.build("c1", :stop_vm, %{force: true})
+  end
+
+  test "reboot_vm, pause_vm and resume_vm require a vm_uuid" do
+    for action <- [:reboot_vm, :pause_vm, :resume_vm] do
+      assert {:ok, %{action: ^action, params: %{vm_uuid: "u"}}} =
+               Command.build("c1", action, %{vm_uuid: "u", ignored: 1})
+
+      assert {:error, :invalid_params} = Command.build("c1", action, %{})
+      assert {:error, :invalid_params} = Command.build("c1", action, %{vm_uuid: ""})
+    end
   end
 
   test "full_refresh takes no params" do

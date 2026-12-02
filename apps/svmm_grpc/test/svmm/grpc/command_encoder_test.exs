@@ -26,6 +26,17 @@ defmodule Svmm.Grpc.CommandEncoderTest do
     assert {:ok, %{force: false}} = Events.parse_stop_vm(ev)
   end
 
+  test "reboot_vm, pause_vm and resume_vm" do
+    assert {:ok, ev} = encode(:reboot_vm, %{vm_uuid: "u"})
+    assert {:ok, %{vm_uuid: "u"}} = Events.parse_reboot_vm(ev)
+
+    assert {:ok, ev} = encode(:pause_vm, %{vm_uuid: "u"})
+    assert {:ok, %{vm_uuid: "u"}} = Events.parse_pause_vm(ev)
+
+    assert {:ok, ev} = encode(:resume_vm, %{vm_uuid: "u"})
+    assert {:ok, %{vm_uuid: "u"}} = Events.parse_resume_vm(ev)
+  end
+
   test "full_refresh" do
     assert {:ok, ev} = encode(:full_refresh, %{})
     assert {:ok, _} = Events.parse_full_refresh(ev)

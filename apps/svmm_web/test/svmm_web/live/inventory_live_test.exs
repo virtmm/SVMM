@@ -30,7 +30,8 @@ defmodule SvmmWeb.InventoryLiveTest do
           cpu_model: "EPYC",
           cpu_count: 16,
           memory_bytes: 64 * 1_073_741_824,
-          nics: [%{name: "eno1", mac: "aa:bb:cc", link_up: true, addresses: ["10.0.0.2/24"]}]
+          nics: [%{name: "eno1", mac: "aa:bb:cc", link_up: true, addresses: ["10.0.0.2/24"]}],
+          capabilities: Keyword.get(opts, :capabilities, %{})
         }
       }
     })
@@ -329,6 +330,44 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#copy-xml")
       assert has_element?(view, "#xml-updated")
       refute render(view) =~ "<script>alert"
+    end
+
+    test "host page shows the reported capabilities", %{conn: conn} do
+      register("a1", "h1",
+        capabilities: %{
+          libvirt_version: "10.10.2",
+          hypervisor_type: "QEMU",
+          hypervisor_version: "9.1.0",
+          hardware_virtualization: true,
+          max_vcpus: 512,
+          guest_architectures: ["aarch64", "x86_64"],
+          available_tools: ["qemu-img", "swtpm"]
+        }
+      )
+
+      {:ok, view, _} = live(conn, ~p"/hosts/h1")
+      assert has_element?(view, "#cap-hypervisor", "QEMU 9.1.0")
+      assert has_element?(view, "#cap-libvirt", "10.10.2")
+      assert has_element?(view, "#cap-hardware-virt .text-success")
+      assert has_element?(view, "#cap-max-vcpus", "512")
+      assert has_element?(view, "#cap-archs", "aarch64, x86_64")
+      assert has_element?(view, "#cap-tools", "qemu-img, swtpm")
+    end
+
+    test "host page warns when hardware virtualization is missing", %{conn: conn} do
+      register("a1", "h1", capabilities: %{hardware_virtualization: false, available_tools: []})
+
+      {:ok, view, _} = live(conn, ~p"/hosts/h1")
+      assert has_element?(view, "#cap-hardware-virt .text-warning")
+      assert has_element?(view, "#cap-tools", "none")
+      assert has_element?(view, "#cap-libvirt", "unknown")
+    end
+
+    test "host page says so when an older agent reported no capabilities", %{conn: conn} do
+      register("a1", "h1")
+      {:ok, view, _} = live(conn, ~p"/hosts/h1")
+      assert has_element?(view, "#capabilities-empty")
+      refute has_element?(view, "#capabilities")
     end
 
     test "detail of an offline VM keeps the XML", %{conn: conn} do

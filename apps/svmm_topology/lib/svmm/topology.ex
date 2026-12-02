@@ -131,6 +131,7 @@ defmodule Svmm.Topology do
       cpu_count: Map.get(hw, :cpu_count, 0),
       memory_bytes: Map.get(hw, :memory_bytes, 0),
       nics: Map.get(hw, :nics, []),
+      capabilities: Map.get(hw, :capabilities, %{}),
       cluster_id: previous && previous.cluster_id,
       first_seen: (previous && previous.first_seen) || now
     }

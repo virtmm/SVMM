@@ -1,8 +1,153 @@
 defmodule SvmmSchedulerTest do
-  use ExUnit.Case
-  doctest SvmmScheduler
+  use ExUnit.Case, async: false
 
-  test "greets the world" do
-    assert SvmmScheduler.hello() == :world
+  alias Svmm.Agents.{Event, Ingress, Registry}
+  alias SvmmScheduler.Placement
+
+  defmodule StubTransport do
+    @moduledoc false
+    @behaviour Svmm.Agents.Transport
+
+    @impl true
+    def send_command(agent_id, command) do
+      send(Application.fetch_env!(:svmm, :stub_pid), {:sent, agent_id, command})
+      :ok
+    end
+
+    @impl true
+    def connected?(_agent_id), do: true
+
+    @impl true
+    def connected_count, do: 1
+  end
+
+  describe "Placement.target/4" do
+    defp vm(agent_id, uuid, alive? \\ true), do: %{agent_id: agent_id, uuid: uuid, alive?: alive?}
+
+    test "a VM action runs on the agent that owns the VM" do
+      vms = [vm("a1", "u1"), vm("a2", "u2")]
+
+      for action <- Placement.vm_actions() do
+        assert {:ok, "a2"} = Placement.target(action, %{vm_uuid: "u2"}, nil, vms)
+      end
+    end
+
+    test "the pinned agent must own the VM" do
+      vms = [vm("a1", "u1"), vm("a2", "u1")]
+
+      assert {:error, :ambiguous_vm} = Placement.target(:start_vm, %{vm_uuid: "u1"}, nil, vms)
+      assert {:ok, "a2"} = Placement.target(:start_vm, %{vm_uuid: "u1"}, "a2", vms)
+      assert {:error, :vm_not_found} = Placement.target(:start_vm, %{vm_uuid: "u1"}, "a3", vms)
+    end
+
+    test "unknown VMs, offline hosts and missing uuids are refused" do
+      assert {:error, :vm_not_found} = Placement.target(:start_vm, %{vm_uuid: "x"}, nil, [])
+
+      assert {:error, :host_offline} =
+               Placement.target(:start_vm, %{vm_uuid: "u1"}, nil, [vm("a1", "u1", false)])
+
+      assert {:error, :invalid_params} = Placement.target(:start_vm, %{}, nil, [])
+      assert {:error, :invalid_params} = Placement.target(:start_vm, %{vm_uuid: ""}, nil, [])
+    end
+
+    test "agent actions need the agent named" do
+      assert {:ok, "a1"} = Placement.target(:ping, %{}, "a1", [])
+      assert {:ok, "a1"} = Placement.target(:full_refresh, %{}, "a1", [])
+      assert {:error, :agent_required} = Placement.target(:ping, %{}, nil, [])
+    end
+
+    test "unknown actions are refused" do
+      assert {:error, :unknown_action} = Placement.target(:create_vm, %{}, nil, [])
+    end
+  end
+
+  describe "submit/2" do
+    setup do
+      previous = Application.fetch_env(:svmm, :agent_transport)
+      Application.put_env(:svmm, :agent_transport, StubTransport)
+      Application.put_env(:svmm, :stub_pid, self())
+
+      n = System.unique_integer([:positive])
+      agent = "sched-agent-#{n}"
+      uuid = "sched-vm-#{n}"
+      register(agent, "sched-host-#{n}")
+      add_vm(agent, uuid)
+
+      on_exit(fn ->
+        Application.delete_env(:svmm, :stub_pid)
+
+        case previous do
+          {:ok, value} -> Application.put_env(:svmm, :agent_transport, value)
+          :error -> Application.delete_env(:svmm, :agent_transport)
+        end
+
+        Svmm.Topology.delete_vm(agent, uuid)
+      end)
+
+      {:ok, agent: agent, uuid: uuid}
+    end
+
+    defp register(agent, host) do
+      Ingress.handle(%Event{
+        kind: :registration,
+        agent_id: agent,
+        received_at: DateTime.utc_now(),
+        payload: %{
+          connection_type: :system,
+          user: "",
+          agent_version: "0.2.0",
+          host: %{uuid: host, hostname: "kvm", os: %{}, cpu_model: "x", cpu_count: 1}
+        }
+      })
+    end
+
+    defp add_vm(agent, uuid) do
+      Ingress.handle(%Event{
+        kind: :vm,
+        agent_id: agent,
+        received_at: DateTime.utc_now(),
+        payload: %{
+          change: :added,
+          uuid: uuid,
+          name: "vm",
+          state: :running,
+          vcpus: 1,
+          memory_bytes: 1,
+          xml: "<domain/>"
+        }
+      })
+    end
+
+    test "chooses the owning agent and dispatches the command", ctx do
+      assert {:ok, %{id: id, agent_id: agent}} =
+               SvmmScheduler.submit(:reboot_vm, %{vm_uuid: ctx.uuid})
+
+      assert agent == ctx.agent
+      uuid = ctx.uuid
+      assert_receive {:sent, ^agent, %{id: ^id, action: :reboot_vm, params: %{vm_uuid: ^uuid}}}
+      assert %{status: :pending, agent_id: ^agent} = Svmm.Agents.command_status(id)
+    end
+
+    test "the agent hint is not part of the command", ctx do
+      assert {:ok, _} = SvmmScheduler.submit(:stop_vm, %{vm_uuid: ctx.uuid, agent_id: ctx.agent})
+      agent = ctx.agent
+      assert_receive {:sent, ^agent, %{params: params}}
+      refute Map.has_key?(params, :agent_id)
+      assert %{force: false} = params
+    end
+
+    test "nothing is sent when placement refuses", ctx do
+      assert {:error, :vm_not_found} = SvmmScheduler.submit(:start_vm, %{vm_uuid: "nope"})
+      assert {:error, :unknown_action} = SvmmScheduler.submit(:create_vm, %{})
+      refute_received {:sent, _, _}
+
+      # The host went silent: the scheduler will not place work on it.
+      Registry.touch_at(ctx.agent, %{}, DateTime.add(DateTime.utc_now(), -3600))
+
+      assert {:error, :host_offline} =
+               SvmmScheduler.submit(:start_vm, %{vm_uuid: ctx.uuid, agent_id: ctx.agent})
+
+      refute_received {:sent, _, _}
+    end
   end
 end

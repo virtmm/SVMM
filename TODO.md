@@ -6,25 +6,25 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 1. Agent & Hypervisor Layer (`svmm-agent`)
 
-- [ ] Real libvirt `Hypervisor` for `svmm-agent` using pure-Go RPC (`digitalocean/go-libvirt` + `libvirtxml`)
-- [ ] Step 2: `svmm-agent` reports `registration`, `vm`, and `vm_sync_complete` from libvirt (today only `svmm-fake-agent` sends them)
+- [x] Real libvirt `Hypervisor` for `svmm-agent` (`internal/libvirt`, CGO bindings `libvirt.org/go/libvirt`, mockable `Conn`/`Domain` interfaces)
+- [x] `svmm-agent` reports `registration`, `vm`, and `vm_sync_complete` from libvirt (`Agent.announce`)
 - [ ] Collect live VM CPU and memory usage from libvirt domain statistics *(spec: `vm.md` §7)*
-- [ ] Agent reconnect resilience (exponential backoff & reconnect handshake)
-- [ ] Report host capabilities: libvirt version, hardware virtualization, node max memory, available tools *(spec: `architecture.md` §5)*
+- [x] Agent reconnect resilience (exponential backoff & reconnect handshake)
+- [x] Report host capabilities: libvirt and hypervisor version, hardware virtualization, max vCPUs, guest architectures, available tools (shown on the host page; node memory is already in the hardware) *(spec: `architecture.md` §5)*
 - [ ] Report domain and hypervisor capabilities used as feature gates *(spec: `vm.md` §3)*
 - [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
 - [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
 - [ ] Re-emit state after changes libvirt gives no event for (snapshots, volumes, autostart, migrated-away VMs) *(spec: `architecture.md` §4)*
-- [ ] Error codes on command results (not found, denied, invalid state, invalid argument, already exists) *(spec: `grpc-api.md` §1)*
+- [ ] Error codes on command results: not found, unsupported, invalid params, invalid state and timeout exist; still missing denied and already exists *(spec: `grpc-api.md` §1)*
 - [ ] Progress results for long operations (create, clone, migrate, download, delete with storage)
 - [ ] Console byte streams (VNC, serial) restricted to the VM's own endpoint *(spec: `vm.md` §9.1, §9.2)*
 
 ## 2. VM Lifecycle & Control Plane
 
-- [x] Command protocol: `ping`, `start_vm`, `stop_vm`, `full_refresh` with tracked results (`Svmm.Agents.command/3`)
-- [ ] Start/stop buttons on the VM page, showing pending/failed results (subscribe to `Svmm.Agents.Commands.topic/0`)
+- [x] Command protocol: `ping`, `start_vm`, `stop_vm`, `reboot_vm`, `pause_vm`, `resume_vm`, `full_refresh` with tracked results (`Svmm.Agents.command/3`)
+- [x] Start/stop buttons on the VM page, showing pending/failed results (subscribe to `Svmm.Agents.Commands.topic/0`)
 - [ ] `define_vm` / `delete_vm` commands (server dispatch + agent execution)
-- [ ] Extended VM commands: `reboot_vm`, `pause_vm`, `resume_vm`
+- [x] Extended VM commands: `reboot_vm`, `pause_vm`, `resume_vm`
 - [ ] Force reboot, NMI, send key *(spec: `vm.md` §5.2)*
 - [ ] Rename (shut off only), autostart, description *(spec: `vm.md` §5.2, §5.7)*
 - [ ] Delete with snapshots, NVRAM and optional disk removal; transient VMs vanish after stop *(spec: `vm.md` §5.4)*

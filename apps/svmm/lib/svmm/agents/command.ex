@@ -7,6 +7,9 @@ defmodule Svmm.Agents.Command do
     * `:ping` - `echo` (string, optional); the agent echoes it back
     * `:start_vm` - `vm_uuid` (required)
     * `:stop_vm` - `vm_uuid` (required), `force` (boolean, default `false`)
+    * `:reboot_vm` - `vm_uuid` (required); graceful reboot of a running VM
+    * `:pause_vm` - `vm_uuid` (required); suspends a running VM in memory
+    * `:resume_vm` - `vm_uuid` (required); resumes a paused VM
     * `:full_refresh` - none; the agent resends registration, VMs and sync
 
   Build commands with `build/3`, which validates them. The `id` identifies the
@@ -16,14 +19,16 @@ defmodule Svmm.Agents.Command do
   @enforce_keys [:action]
   defstruct [:action, params: %{}, id: nil]
 
-  @type action :: :ping | :start_vm | :stop_vm | :full_refresh
+  @type action ::
+          :ping | :start_vm | :stop_vm | :reboot_vm | :pause_vm | :resume_vm | :full_refresh
   @type t :: %__MODULE__{
           action: action() | atom() | String.t(),
           params: map(),
           id: String.t() | nil
         }
 
-  @actions [:ping, :start_vm, :stop_vm, :full_refresh]
+  @actions [:ping, :start_vm, :stop_vm, :reboot_vm, :pause_vm, :resume_vm, :full_refresh]
+  @vm_actions [:start_vm, :reboot_vm, :pause_vm, :resume_vm]
 
   @doc "The actions the protocol supports."
   @spec actions() :: [action()]
@@ -48,7 +53,7 @@ defmodule Svmm.Agents.Command do
     end
   end
 
-  defp normalize(:start_vm, params) do
+  defp normalize(action, params) when action in @vm_actions do
     with {:ok, uuid} <- vm_uuid(params), do: {:ok, %{vm_uuid: uuid}}
   end
 

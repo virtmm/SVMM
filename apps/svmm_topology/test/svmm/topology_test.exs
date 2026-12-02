@@ -55,6 +55,23 @@ defmodule Svmm.TopologyTest do
     )
   end
 
+  describe "host capabilities" do
+    test "are stored with the host and replaced by the next registration" do
+      caps = %{libvirt_version: "10.10.2", hardware_virtualization: true}
+      :ok = Topology.register("a1", registration("h1", :system, %{capabilities: caps}), @now)
+      assert %{capabilities: ^caps} = Topology.get_host("h1")
+
+      later = %{libvirt_version: "11.0.0", hardware_virtualization: true}
+      :ok = Topology.register("a1", registration("h1", :system, %{capabilities: later}), @now)
+      assert %{capabilities: ^later} = Topology.get_host("h1")
+    end
+
+    test "default to empty for an agent that reports none" do
+      :ok = Topology.register("a1", registration("h1"), @now)
+      assert %{capabilities: %{}} = Topology.get_host("h1")
+    end
+  end
+
   describe "clusters" do
     test "create, rename, list and name rules" do
       assert {:ok, c} = Topology.create_cluster("  Prod  ")

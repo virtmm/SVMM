@@ -5,7 +5,15 @@ defmodule Svmm.Grpc.Payload do
   sees protobuf structs.
   """
 
-  alias Svmm.Agent.V1.{CommandResult, Heartbeat, HostHardware, NetworkInterface, OperatingSystem}
+  alias Svmm.Agent.V1.{
+    CommandResult,
+    Heartbeat,
+    HostCapabilities,
+    HostHardware,
+    NetworkInterface,
+    OperatingSystem
+  }
+
   alias Svmm.Agent.V1.{Registration, Vm, VmSyncComplete}
 
   @spec from_proto(atom(), struct()) :: map()
@@ -13,7 +21,7 @@ defmodule Svmm.Grpc.Payload do
     do: %{agent_version: hb.agent_version, sent_at: hb.sent_at}
 
   def from_proto(:registration, %Registration{} = reg) do
-    host = host(reg.host)
+    host = reg.host |> host() |> with_capabilities(reg.capabilities)
     libvirt = libvirt_status(reg.libvirt_status, host)
 
     %{
@@ -61,6 +69,7 @@ defmodule Svmm.Grpc.Payload do
   defp error_code(:ERROR_CODE_UNSUPPORTED), do: :unsupported
   defp error_code(:ERROR_CODE_TIMEOUT), do: :timeout
   defp error_code(:ERROR_CODE_INTERNAL), do: :internal
+  defp error_code(:ERROR_CODE_INVALID_STATE), do: :invalid_state
   defp error_code(_), do: nil
 
   defp host(nil), do: nil
@@ -74,6 +83,25 @@ defmodule Svmm.Grpc.Payload do
       cpu_count: hw.cpu_count,
       memory_bytes: hw.memory_bytes,
       nics: Enum.map(hw.nics, &nic/1)
+    }
+  end
+
+  # Capabilities describe the host, so they travel inside it; a registration
+  # without a host (libvirt down) has none.
+  defp with_capabilities(nil, _caps), do: nil
+  defp with_capabilities(host, caps), do: Map.put(host, :capabilities, capabilities(caps))
+
+  defp capabilities(nil), do: %{}
+
+  defp capabilities(%HostCapabilities{} = c) do
+    %{
+      libvirt_version: c.libvirt_version,
+      hypervisor_type: c.hypervisor_type,
+      hypervisor_version: c.hypervisor_version,
+      hardware_virtualization: c.hardware_virtualization,
+      max_vcpus: c.max_vcpus,
+      guest_architectures: c.guest_architectures,
+      available_tools: c.available_tools
     }
   end
 

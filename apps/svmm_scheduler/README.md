@@ -1,21 +1,11 @@
 # SvmmScheduler
 
-**TODO: Add description**
+Decides **where** an action runs. Callers say what they want
+(`SvmmScheduler.submit(:reboot_vm, %{vm_uuid: uuid})`); the scheduler picks the
+agent, checks it can take the work and dispatches the command.
 
-## Installation
+- `SvmmScheduler.submit/2`: the only entry point for actions on VMs and agents.
+- `SvmmScheduler.Placement`: the placement rules, pure and tested on their own.
 
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `svmm_scheduler` to your list of dependencies in `mix.exs`:
-
-```elixir
-def deps do
-  [
-    {:svmm_scheduler, "~> 0.1.0"}
-  ]
-end
-```
-
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/svmm_scheduler>.
-
+Today every action targets something that exists, so the target is its owner. Creating
+a VM will choose a host here.

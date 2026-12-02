@@ -142,6 +142,59 @@ defmodule SvmmWeb.HostLive.Show do
         </div>
       </section>
 
+      <section class="mt-8" aria-labelledby="capabilities-title">
+        <h2
+          id="capabilities-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Capabilities
+        </h2>
+        <.empty_state
+          :if={@host.capabilities == %{}}
+          id="capabilities-empty"
+          message="This host has not reported its capabilities (older agent)."
+        />
+        <dl
+          :if={@host.capabilities != %{}}
+          id="capabilities"
+          class="divide-y divide-base-300 rounded-xl border border-base-300 text-sm"
+        >
+          <div class="flex justify-between px-4 py-2">
+            <dt class="text-base-content/60">Hypervisor</dt>
+            <dd id="cap-hypervisor">
+              {present(@host.capabilities[:hypervisor_type])} {@host.capabilities[:hypervisor_version]}
+            </dd>
+          </div>
+          <div class="flex justify-between px-4 py-2">
+            <dt class="text-base-content/60">libvirt</dt>
+            <dd id="cap-libvirt">{present(@host.capabilities[:libvirt_version])}</dd>
+          </div>
+          <div class="flex justify-between px-4 py-2">
+            <dt class="text-base-content/60">Hardware virtualization</dt>
+            <dd id="cap-hardware-virt">
+              <span :if={@host.capabilities[:hardware_virtualization]} class="text-success">
+                available (KVM)
+              </span>
+              <span :if={!@host.capabilities[:hardware_virtualization]} class="text-warning">
+                not available, guests are emulated and slow
+              </span>
+            </dd>
+          </div>
+          <div class="flex justify-between px-4 py-2">
+            <dt class="text-base-content/60">Max vCPUs per VM</dt>
+            <dd id="cap-max-vcpus">{present(positive(@host.capabilities[:max_vcpus]))}</dd>
+          </div>
+          <div class="flex justify-between px-4 py-2">
+            <dt class="text-base-content/60">Guest architectures</dt>
+            <dd id="cap-archs">{names(@host.capabilities[:guest_architectures])}</dd>
+          </div>
+          <div class="flex justify-between px-4 py-2">
+            <dt class="text-base-content/60">Tools found</dt>
+            <dd id="cap-tools">{names(@host.capabilities[:available_tools])}</dd>
+          </div>
+        </dl>
+      </section>
+
       <section class="mt-8">
         <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
           Network interfaces
@@ -223,4 +276,13 @@ defmodule SvmmWeb.HostLive.Show do
       label -> label
     end
   end
+
+  defp present(value) when value in [nil, ""], do: "unknown"
+  defp present(value), do: value
+
+  defp positive(n) when is_integer(n) and n > 0, do: n
+  defp positive(_), do: nil
+
+  defp names(values) when values in [nil, []], do: "none"
+  defp names(values), do: Enum.join(values, ", ")
 end

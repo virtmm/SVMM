@@ -3,6 +3,7 @@ defmodule Svmm.Grpc.PayloadTest do
 
   alias Svmm.Agent.V1.{
     Heartbeat,
+    HostCapabilities,
     HostHardware,
     NetworkInterface,
     OperatingSystem,
@@ -34,6 +35,39 @@ defmodule Svmm.Grpc.PayloadTest do
                nics: [%{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
              }
            } = Payload.from_proto(:registration, reg)
+  end
+
+  test "registration carries the host capabilities inside the host" do
+    reg = %Registration{
+      host: %HostHardware{uuid: "u"},
+      capabilities: %HostCapabilities{
+        libvirt_version: "10.10.2",
+        hypervisor_type: "QEMU",
+        hypervisor_version: "9.1.0",
+        hardware_virtualization: true,
+        max_vcpus: 512,
+        guest_architectures: ["x86_64"],
+        available_tools: ["qemu-img"]
+      }
+    }
+
+    assert %{
+             host: %{
+               capabilities: %{
+                 libvirt_version: "10.10.2",
+                 hypervisor_type: "QEMU",
+                 hypervisor_version: "9.1.0",
+                 hardware_virtualization: true,
+                 max_vcpus: 512,
+                 guest_architectures: ["x86_64"],
+                 available_tools: ["qemu-img"]
+               }
+             }
+           } = Payload.from_proto(:registration, reg)
+
+    # An older agent sends none.
+    assert %{host: %{capabilities: %{}}} =
+             Payload.from_proto(:registration, %Registration{host: %HostHardware{uuid: "u"}})
   end
 
   test "libvirt status is mapped; an agent without libvirt has no host and an unknown type" do
@@ -117,7 +151,8 @@ defmodule Svmm.Grpc.PayloadTest do
           ERROR_CODE_HYPERVISOR_ERROR: :hypervisor_error,
           ERROR_CODE_UNSUPPORTED: :unsupported,
           ERROR_CODE_TIMEOUT: :timeout,
-          ERROR_CODE_INTERNAL: :internal
+          ERROR_CODE_INTERNAL: :internal,
+          ERROR_CODE_INVALID_STATE: :invalid_state
         ] do
       assert %{status: :error, error_code: ^atom, message: "m"} =
                Payload.from_proto(:command_result, %CommandResult{

@@ -57,6 +57,7 @@ defmodule SvmmWeb.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:svmm, in_umbrella: true},
+      {:svmm_scheduler, in_umbrella: true},
       {:jason, "~> 1.2"},
       {:bandit, "~> 1.5"}
     ]
