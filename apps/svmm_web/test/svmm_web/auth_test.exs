@@ -1,9 +1,11 @@
 defmodule SvmmWeb.AuthTest do
   use SvmmWeb.ConnCase, async: false
 
+  alias Svmm.Auth.EKVBackend
+
   setup do
     name = "login-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
-    :ok = Svmm.Auth.EKVBackend.put_user(name, "password123")
+    :ok = EKVBackend.put_user(name, "password123")
     on_exit(fn -> EKV.delete(:svmm_cluster, "auth/users/" <> name) end)
     %{name: name}
   end

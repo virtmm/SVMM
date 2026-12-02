@@ -30,7 +30,7 @@ defmodule SvmmGrpc.ApplicationTest do
       %{"GRPC_PORT" => "50123"} |> SvmmGrpc.Application.children() |> Enum.filter(&listener?/1)
 
     assert opts[:start_server] == true
-    assert opts[:port] == 50123
+    assert opts[:port] == 50_123
   end
 
   defp listener?({GRPC.Server.Supervisor, _}), do: true

@@ -85,16 +85,18 @@ defmodule Svmm.Server.Status do
   end
 
   defp first_interface_ip do
-    with {:ok, ifaddrs} <- :inet.getifaddrs() do
-      ifaddrs
-      |> Enum.flat_map(fn {_name, opts} -> Keyword.get_values(opts, :addr) end)
-      |> Enum.find(&(tuple_size(&1) == 4 and &1 != {127, 0, 0, 1}))
-      |> case do
-        nil -> nil
-        ip -> ip |> :inet.ntoa() |> to_string()
-      end
-    else
-      _ -> nil
+    case :inet.getifaddrs() do
+      {:ok, ifaddrs} ->
+        ifaddrs
+        |> Enum.flat_map(fn {_name, opts} -> Keyword.get_values(opts, :addr) end)
+        |> Enum.find(&(tuple_size(&1) == 4 and &1 != {127, 0, 0, 1}))
+        |> case do
+          nil -> nil
+          ip -> ip |> :inet.ntoa() |> to_string()
+        end
+
+      _ ->
+        nil
     end
   end
 

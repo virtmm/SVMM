@@ -1286,3 +1286,247 @@ Delivery is at-most-once: no retries, no queue for offline agents. Still to be r
    emitting commands via the port.
 4. Add API-tier controllers calling `Svmm.Agents.command/3`.
 5. *(Future)* `apps/svmm_integration` ACL for the external Commanded system.
+
+## 22. Feature catalogue derived from the Cockpit machines specification
+
+`docs/cockpit-spec/` describes, behaviour by behaviour, what the Cockpit VM manager (cockpit-machines)
+offers on top of libvirt. It is the reference for **what** SVMM's agent and UI must be able to do.
+It is *not* the reference for **how**: its transport (a UI-to-agent gRPC API with one service per
+domain) is replaced by the CloudEvents contract of section 21.
+
+> **License rule.** The spec is derived from LGPL-2.1-or-later code. We reuse its *behaviour* (gates,
+> flag selection, edge cases), described in our own words. Do not copy its UI strings, validation
+> texts or XML templates into SVMM.
+
+### 22.1 Rules that apply to every feature
+
+| Rule | Meaning for SVMM |
+| --- | --- |
+| Identity | A resource is `(agent connection, uuid)`; a volume is `(pool uuid, name)`. Names are display only. The libvirt connection is `system` or `session`, which is exactly one SVMM agent connection (see section 21 registration). |
+| Two XML views | Keep the **live** XML and the **inactive** (persistent) XML of a VM. Their difference drives the "changes pending" indicator and every edit dialog. Today only one XML is stored; the inactive XML has to be added to `svmm_topology`. |
+| Hot-plug flags | The agent, not the server, picks the libvirt flags: shut off -> config only; running and persistent -> live and config; running and "do not keep" -> live only; transient -> live only; paused counts as running. |
+| Gates | A feature is offered only if libvirt says so (domain capabilities, hypervisor capabilities, libvirt version, connection type, VM state, persistent or transient). The agent reports these in its registration or a capabilities event and the UI hides or disables the action with a reason. |
+| Events | Each mutation produces a state event (as `vm.v1` does). libvirt has no event for some changes (snapshots, volumes, autostart, migration of the source); the agent re-emits state itself after those. |
+| Errors | A command result carries the libvirt error text plus a coarse code (not found, denied, invalid state, invalid argument, already exists, other) so the UI can react without parsing text. |
+| Long operations | Create, install, clone, migrate, download and delete-with-storage need progress. Model them as one command plus a series of progress results correlated to the command id (not yet in the contract). |
+| Secrets | Never store passwords or password hashes in the domain XML or in topology. Console credentials are per-session and never persisted. |
+
+### 22.2 Catalogue
+
+Status: ✅ done, 🟡 partly, ⬜ not started. "New" means the spec itself marks it as not in Cockpit.
+Detail for each row is in the named file of `docs/cockpit-spec/`.
+
+**Hosts and capabilities** (`architecture.md`, `vm.md` section 3)
+
+| Feature | Status |
+| --- | --- |
+| Host hardware (CPU, memory, NICs) in registration | ✅ |
+| libvirt version, tool availability, hardware virtualization, node max memory | ⬜ |
+| Domain and hypervisor capabilities (max vCPU, firmware, CPU models, disk buses, TPM, SPICE, external snapshots) | ⬜ |
+| Host node devices (USB, PCI, SCSI, mdev) for passthrough | ⬜ |
+| Host network interfaces, OS list (read the osinfo-db XML files directly) | ⬜ |
+
+**VM lifecycle** (`vm.md` section 5)
+
+| Feature | Status |
+| --- | --- |
+| VM list with raw XML, state and sync | ✅ |
+| Start, stop, force stop | ✅ (command exists, no UI buttons yet) |
+| Reboot, force reboot, pause, resume, NMI, send key | ⬜ |
+| Rename (only when shut off), autostart, description | ⬜ |
+| Define and delete VM (with snapshots, NVRAM, optional disk removal) | ⬜ |
+| Clone (copy disks, new UUID/MAC/NVRAM) | ⬜ |
+| Migrate (live, peer-to-peer, persistent or temporary, shared or copied storage) | ⬜ |
+| "Operation in progress" state while a command is pending | ⬜ (the pending command record already exists) |
+| VM start time for confirm dialogs | ⬜ |
+
+**VM configuration** (`vm.md` sections 6 and 9)
+
+| Feature | Status |
+| --- | --- |
+| Memory current/maximum, vCPU count, topology, CPU mode and model | ⬜ |
+| Firmware BIOS/UEFI, TPM, watchdog, vsock | ⬜ |
+| Boot order across disks, NICs and host devices | ⬜ |
+| Changes pending (live vs inactive diff) with "shut down and restart" | ⬜ |
+| Host device passthrough (USB, PCI) add/remove | ⬜ |
+| Shared directories (virtiofs) | ⬜ |
+| Replace SPICE with VNC | ⬜ |
+
+**Usage** (`vm.md` section 7)
+
+| Feature | Status |
+| --- | --- |
+| CPU percentage, memory used, per-disk allocation (domain statistics, balloon period) | ⬜ |
+
+**Snapshots** (`vm.md` section 8)
+
+| Feature | Status |
+| --- | --- |
+| List, create (internal, external, disk-only rules), revert (with force), delete | ⬜ |
+
+**Consoles and logs** (`vm.md` sections 9.1, 9.2, 9.7, 9.8)
+
+| Feature | Status |
+| --- | --- |
+| Graphical (VNC) console through a server-side proxy to the agent | ⬜ |
+| Serial console | ⬜ |
+| Desktop viewer file (`.vv`) | ⬜ |
+| Log viewer: QEMU log, serial log, libvirt journal, event history (new) | ⬜ |
+
+**Create and install** (`vm.md` section 10)
+
+| Feature | Status |
+| --- | --- |
+| Create from ISO, URL, PXE, existing disk image, cloud image, OS download | ⬜ |
+| Cloud-init install (agent builds the seed itself), OS auto-detect | ⬜ |
+| Unattended (OS installer scripts) install | ⬜ later phase, no decision yet |
+
+**Networking** (`network.md`)
+
+| Feature | Status |
+| --- | --- |
+| Virtual networks: list, create, activate, deactivate, delete, autostart | ⬜ |
+| Static DHCP host entries | ⬜ |
+| VM NICs: add, edit, remove, plug/unplug, port forwarding | ⬜ |
+| Guest IP discovery (agent, lease, ARP sources merged by MAC) | ⬜ |
+
+**Storage** (`storage.md`)
+
+| Feature | Status |
+| --- | --- |
+| Pools: list, create, activate, deactivate, delete, refresh | ⬜ |
+| Volumes: list, create, delete, usage across VMs | ⬜ |
+| VM disks: add (new, existing, path), edit, detach with optional image delete | ⬜ |
+| CD-ROM insert and eject | ⬜ |
+
+### 22.3 Mapping onto the CloudEvents contract
+
+The spec's services are not adopted. The same capabilities map to the existing patterns:
+
+* **State the server needs to display** is pushed by the agent as events, one type per resource, each
+  with a `*_sync_complete` companion so the server can drop what vanished (as `vm.v1` and
+  `vm_sync_complete.v1` do). Proposed: `io.svmm.agent.network.v1`, `storage_pool.v1`,
+  `storage_volume.v1`, `snapshot.v1`, `host_capabilities.v1`, `node_device.v1`, `vm_usage.v1`.
+* **Actions** are commands `io.svmm.command.<action>.v1` answered by one `command.result.v1`, or by a
+  series of progress results for long operations. Naming follows the spec's operation list, for
+  example `reboot_vm`, `pause_vm`, `resume_vm`, `define_vm`, `delete_vm`, `clone_vm`, `migrate_vm`,
+  `set_memory`, `set_cpu`, `attach_device`, `detach_device`, `create_snapshot`, `revert_snapshot`,
+  `delete_snapshot`, `create_network`, `create_pool`, `create_volume`.
+* **Device edits** (disks, NICs, host devices, filesystems, watchdog, TPM, vsock) can share two
+  commands, `attach_device` and `detach_device`, plus `update_device`, carrying a device kind and
+  fields. The agent builds the XML and picks the flags (22.1).
+* **Consoles** are byte streams, not commands. They need a separate channel, not the control stream
+  (decision below).
+* **Queries** that return data on demand (OS list, path listing, free space, disk probing) are
+  commands whose `data` field holds the answer.
+
+Rule for adding any of these: follow `svmm-proto/docs/adding-a-message.md`.
+
+### 22.4 Known defects of the original, not to repeat
+
+Hostdev at boot index 0 losing its boot entry; vsock CID chosen by string sort; stale `unit` left on
+`<memory>`; domain-capabilities cache keyed without the connection; a VM removed from the list on any
+read error; secrets stored in domain metadata; crash when a RHEL image list has no boot ISO; partial
+downloads not removed; the memory-save directory created even for internal snapshots. The full list is
+`docs/cockpit-spec/vm.md` section 12 and the quirk notes in `network.md` section 6.
+
+### 22.5 Decisions and open questions
+
+Decided:
+
+* **No Python on the host.** The agent must not depend on `virt-install`, `virt-clone`, `virt-xml`
+  or any Python helper. It builds domain XML with `libvirtxml` and uses the libvirt API. This covers
+  create, clone and every device edit. The OS list comes from reading the osinfo-db XML files, not
+  from libosinfo through Python.
+* **VNC is the graphical console; no RDP.** libvirt supports VNC fully and it works without guest
+  cooperation. The spec's RDP console (`vm.md` section 9.7) and its gateway are dropped. Serial
+  console is the second console. SPICE is not offered; existing SPICE VMs get "Replace SPICE with VNC".
+* **Phases.** Capabilities are added in phases; section 22.2 is the catalogue, not the order.
+
+Open:
+
+1. ~~**Consoles transport**~~ Decided: see section 22.6.
+2. **Clone** has no libvirt API; the agent must copy volumes itself.
+3. **Roles**: viewer, operator and admin are proposed for the actions above. They depend on the
+   permission model in the TODO (section 7).
+4. **Inactive XML** storage in `svmm_topology` (a second field on the VM record).
+5. **Unattended OS install** relies on libosinfo install scripts, which have no non-Python
+   replacement we know of. Decide later whether to support it at all.
+
+### 22.6 Console transport and agent channel security
+
+**Agent channel security.** The agent channel must be protected against man-in-the-middle and
+impersonation.
+
+* Production uses **mTLS**. The server has a certificate, every agent has its own client certificate,
+  and both sides trust a private CA. The agent identity (the CloudEvent `source`) must match the
+  identity in the client certificate; the server must reject events whose `source` differs, and
+  register the stream under the certificate identity.
+* `-insecure` / `GRPC_TLS=false` stays available for development only. Both ends must opt out
+  explicitly, a warning is logged at startup and on every reconnect, and the documentation says it
+  must never be used in production.
+* Keys are generated on the machine that uses them. **Packages never contain a CA key or a shared
+  agent key.** The server package creates the CA and the server certificate on first install (empty
+  `/etc/svmm/pki`); the agent package generates its own key. The agent gets its certificate by
+  enrolling (`svmm-agent enroll --server host:50051 --token <t>`), where the token embeds the CA
+  fingerprint so there is no trust-on-first-use window, with an offline CSR flow as fallback. Enrolment
+  is never automatic in the package scriptlet.
+* Documented limitation until mTLS exists: agent identity is self-declared, so anyone with network
+  access to `:50051` can claim any agent id. Network isolation is the only mitigation.
+* Later options, not planned now: TPM-bound agent keys, FIDO Device Onboard (FDO) for first-boot
+  enrolment, WebAuthn/passkeys for operator login.
+
+**Future enhancement: operator pairing with a short authentication string (SAS).** Not planned for
+the first release; token enrolment (above) stays the current workflow. The idea is to identify a host
+in two steps, once per host, like Bluetooth numeric comparison:
+
+1. The agent generates its keypair and connects over TLS. It is *pending*: the server knows the
+   hypervisor exists, but only heartbeats are accepted. No commands, inventory or console, and the
+   server stores only what it needs to list the host.
+2. The agent shows a 5 digit code, `truncate(hash(server_cert_fingerprint || agent_public_key))`, on
+   its console, in the journal or through `svmm-agent status`. The server computes the same code from
+   what it sees and shows it in the UI next to the pending host.
+3. The operator compares the two codes and adds the host to the default cluster or another one. The
+   server signs the agent's CSR, the agent pins the CA and from then on uses mTLS.
+
+The code is a checksum of the connection, not a shared secret. A man in the middle makes the two sides
+see different certificates or keys, so the codes differ and the operator rejects the host. An attacker
+has about a 1 in 100,000 chance per attempt and every failed attempt is visible. A bare 5 digit key that
+is typed in as a secret would not be safe: it can be guessed, or read on an unauthenticated channel.
+
+Rules for the pending state: key pending hosts by public key, not by the claimed agent id (the id and
+hostname are untrusted labels); cap the number of pending hosts and rate-limit connections per source;
+expire pending entries; a rejected key cannot retry in a loop; a host that loses its key pairs again and
+the operator decides whether it is the same host. Token enrolment stays useful afterwards for automated
+provisioning, as the same signing step authorized by a token instead of an operator click.
+
+**VNC console.** Decision: tunnel through the agent over the existing mTLS connection. No VNC port is
+exposed on the network and no libvirt `vnc_tls` certificates are needed.
+
+```
+Browser (noVNC) --WSS--> SVMM (Phoenix) <==mTLS gRPC==> svmm-agent --localhost/unix--> qemu VNC
+```
+
+1. The user opens the console in the UI. SVMM checks the user may access that VM and creates a
+   single-use session token with a short TTL, bound to the user, VM and host.
+2. SVMM sends an "open console" command on the agent's `Connect` stream.
+3. The agent reads the VM's VNC endpoint from the domain XML, opens a new gRPC stream to SVMM for the
+   session (a separate method, for example `ConsoleTunnel`, carrying raw bytes) and relays between
+   that stream and the local VNC socket. The agent only dials the VM's own endpoint.
+4. The browser opens a WebSocket to SVMM with the token and SVMM bridges it to the agent's stream.
+   noVNC runs in a LiveView hook.
+
+Rules:
+
+* Libvirt VNC listens only on a unix socket or `127.0.0.1`, never on a network address. The agent
+  package ensures this.
+* The tunnel is a separate stream, not CloudEvents on `Connect`, so bulk console traffic cannot delay
+  heartbeats and commands. HTTP/2 multiplexes it on the same connection. This adds a method to the
+  service and is therefore a deliberate contract change (see `svmm-proto/docs/adding-a-message.md`).
+* Tokens are single use and expire quickly. Sessions are closed when either side disconnects, and the
+  number of sessions per user and per host is limited.
+* No console credential is persisted (see the secrets rule in section 22.1).
+* SVMM relays all console bytes. If this becomes a bottleneck, move it to a dedicated gateway.
+* The serial console can use the same tunnel. Rejected: browser connecting straight to the host
+  (certificates and open ports on every host), SSH tunnels or websockify per host (a second identity
+  system), Guacamole (heavy for a thin relay).

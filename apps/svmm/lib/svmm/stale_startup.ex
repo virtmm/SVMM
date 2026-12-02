@@ -197,7 +197,7 @@ defmodule Svmm.StaleStartup do
   # --- telling the user and the logs ------------------------------------------
 
   defp report(decision, config, info) do
-    unless decision == :ask, do: notice(decision, config, info)
+    notice(decision, config, info)
 
     name =
       case decision do

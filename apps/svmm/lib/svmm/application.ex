@@ -10,6 +10,10 @@ defmodule Svmm.Application do
   use Application
   require Logger
 
+  alias Svmm.Auth.EKVBackend
+  alias Svmm.StaleStartup
+  alias Svmm.Supervisor, as: SvmmSupervisor
+
   @impl true
   def start(_type, _args) do
     config = Svmm.Config.load()
@@ -25,36 +29,37 @@ defmodule Svmm.Application do
     start_tree = fn ekv_overrides ->
       config
       |> children_for_role(ekv_overrides)
-      |> Supervisor.start_link(strategy: :one_for_one, name: Svmm.Supervisor)
+      |> Supervisor.start_link(strategy: :one_for_one, name: SvmmSupervisor)
     end
 
     # Recovers from EKV refusing stale on-disk data (see Svmm.StaleStartup).
-    case Svmm.StaleStartup.start(start_tree, config) do
+    case StaleStartup.start(start_tree, config) do
       {:ok, pid} ->
         # Credentials live in EKV; only the primary writes them.
-        if role == :primary, do: Svmm.Auth.EKVBackend.bootstrap()
+        if role == :primary, do: EKVBackend.bootstrap()
         {:ok, pid}
 
       {:error, {:stale_db_refused, message}} ->
-        raise message
+        # Logged first: the message is multi-line and meant for the operator,
+        # and would be unreadable inside the boot failure report.
+        Logger.error(message)
+        {:error, {:stale_db_refused, message}}
 
       {:error, reason} ->
-        raise "Failed to start Svmm.Supervisor: #{inspect(reason)}"
+        {:error, reason}
     end
   end
 
   defp topologies(config) do
-    case Svmm.Config.primary_address(config) do
-      nil ->
-        []
-
-      addr ->
-        [
-          svmm: [
-            strategy: Cluster.Strategy.Epmd,
-            config: [hosts: [:"primary@#{addr}"]]
-          ]
+    if addr = Svmm.Config.primary_address(config) do
+      [
+        svmm: [
+          strategy: Cluster.Strategy.Epmd,
+          config: [hosts: [:"primary@#{addr}"]]
         ]
+      ]
+    else
+      []
     end
   end
 
@@ -81,7 +86,7 @@ defmodule Svmm.Application do
     # falls back to ~/.erlang.cookie.
     if cookie && Node.alive?() do
       Node.set_cookie(cookie)
-      Logger.debug("Node cookie set to #{cookie}")
+      Logger.debug("Configuring node cookie")
     end
   end
 
@@ -150,19 +155,19 @@ defmodule Svmm.Application do
     # documented HA setup NODE_NAME is `primary@<DNS_CLUSTER_QUERY>`, which is
     # exactly the name we build below, so comparing against the configured name
     # always matched and skipped the ping — letting a second primary boot.
-    with true <- primary_address != nil,
-         true <- Node.alive?(),
-         primary_node = :"primary@#{primary_address}",
-         true <- primary_node != Node.self(),
-         :pong <- :net_adm.ping(primary_node) do
-      raise """
-      Another primary is already running at #{primary_node}.
-      Start this node in replica mode instead:
+    if primary_address && Node.alive?() do
+      primary_node = :"primary@#{primary_address}"
 
-          NODE_ROLE=replica
-      """
-    else
-      _ -> :ok
+      if primary_node != Node.self() and :net_adm.ping(primary_node) == :pong do
+        raise """
+        Another primary is already running at #{primary_node}.
+        Start this node in replica mode instead:
+
+            NODE_ROLE=replica
+        """
+      end
     end
+
+    :ok
   end
 end

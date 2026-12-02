@@ -14,7 +14,7 @@ defmodule Svmm.Config do
 
   @default_shards 2
   @default_cluster_size 1
-  @default_grpc_port 50051
+  @default_grpc_port 50_051
 
   @keys [
     {"NODE_NAME", :node_name},

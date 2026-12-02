@@ -1,11 +1,23 @@
 # SVMM Roadmap & Contributor Backlog
 
+Items marked *(spec)* come from the Cockpit machines specification in `../docs/cockpit-spec/`
+(summary and rules: `SVMM_ARCHITECTURE.md` section 22). Describe behaviour in our own words, do not
+copy its text. *(new)* means the spec itself says Cockpit does not have it.
+
 ## 1. Agent & Hypervisor Layer (`svmm-agent`)
 
 - [ ] Real libvirt `Hypervisor` for `svmm-agent` using pure-Go RPC (`digitalocean/go-libvirt` + `libvirtxml`)
 - [ ] Step 2: `svmm-agent` reports `registration`, `vm`, and `vm_sync_complete` from libvirt (today only `svmm-fake-agent` sends them)
-- [ ] Collect live VM CPU and memory usage from libvirt domain statistics
+- [ ] Collect live VM CPU and memory usage from libvirt domain statistics *(spec: `vm.md` §7)*
 - [ ] Agent reconnect resilience (exponential backoff & reconnect handshake)
+- [ ] Report host capabilities: libvirt version, hardware virtualization, node max memory, available tools *(spec: `architecture.md` §5)*
+- [ ] Report domain and hypervisor capabilities used as feature gates *(spec: `vm.md` §3)*
+- [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
+- [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
+- [ ] Re-emit state after changes libvirt gives no event for (snapshots, volumes, autostart, migrated-away VMs) *(spec: `architecture.md` §4)*
+- [ ] Error codes on command results (not found, denied, invalid state, invalid argument, already exists) *(spec: `grpc-api.md` §1)*
+- [ ] Progress results for long operations (create, clone, migrate, download, delete with storage)
+- [ ] Console byte streams (VNC, serial) restricted to the VM's own endpoint *(spec: `vm.md` §9.1, §9.2)*
 
 ## 2. VM Lifecycle & Control Plane
 
@@ -13,38 +25,90 @@
 - [ ] Start/stop buttons on the VM page, showing pending/failed results (subscribe to `Svmm.Agents.Commands.topic/0`)
 - [ ] `define_vm` / `delete_vm` commands (server dispatch + agent execution)
 - [ ] Extended VM commands: `reboot_vm`, `pause_vm`, `resume_vm`
+- [ ] Force reboot, NMI, send key *(spec: `vm.md` §5.2)*
+- [ ] Rename (shut off only), autostart, description *(spec: `vm.md` §5.2, §5.7)*
+- [ ] Delete with snapshots, NVRAM and optional disk removal; transient VMs vanish after stop *(spec: `vm.md` §5.4)*
+- [ ] Clone a VM (agent copies disks, new UUID/MAC/NVRAM) *(spec: `vm.md` §5.5)*
+- [ ] Migrate a VM (live, persistent or temporary, shared or copied storage) *(spec: `vm.md` §5.6)*
+- [ ] VM settings: memory, vCPU and topology, CPU mode/model, firmware, TPM, watchdog, vsock, boot order *(spec: `vm.md` §6)*
+- [ ] "Changes pending" indicator with shutdown-and-restart action *(spec: `vm.md` §6.8)*
+- [ ] Snapshots: list, create (internal/external), revert, delete *(spec: `vm.md` §8)*
+- [ ] Create VM from ISO, URL, PXE, disk image, cloud image *(spec: `vm.md` §10)*
+- [ ] Cloud-init install (agent builds the seed), OS auto-detect from osinfo-db XML; unattended OS install is a later decision *(spec: `vm.md` §10.3, §10.6)*
+- [ ] Agent builds domain XML itself with `libvirtxml`; no `virt-install`, `virt-clone` or `virt-xml`, no Python on hosts *(decided)*
+- [ ] Replace SPICE with VNC *(spec: `vm.md` §6.10)*
 
 ## 3. Inventory & Resource Visibility
 
 - [x] Show number of hosts, CPU, memory available on each host (`/hosts`, `/hosts/:uuid`)
 - [x] Show Keepalive state (alive/offline from `last_seen`, see `docs/inventory-views.md`)
 - [x] Show XML of the VM (`/vms/:agent_id/:uuid`)
-- [ ] Show running VM CPU and memory usage in UI (usage vs. allocated configuration)
+- [ ] Show running VM CPU and memory usage in UI (usage vs. allocated configuration) *(spec: `vm.md` §7)*
 - [ ] Show networks and storage pools configured in KVM host
 - [ ] Show network interfaces and virtual disks configured inside the VM
+- [ ] VM list filter by name and state; state labels *(spec: `vm.md` §5.3)*
+- [ ] Host node devices (USB, PCI) and host network interfaces *(spec: `vm.md` §9.4, `network.md` §1.5)*
+- [ ] Guest IP discovery from agent, DHCP lease and ARP *(spec: `network.md` §4.2)*
 
-## 4. Clustering & High Availability (Primary / Replica)
+## 4. Networking & Storage Management
+
+- [ ] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
+- [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
+- [ ] VM NICs: add, edit, remove, plug/unplug, user-mode port forwards *(spec: `network.md` §3, §4)*
+- [ ] Storage pools: list, create, activate, deactivate, delete, refresh *(spec: `storage.md` §2)*
+- [ ] Volumes: list, create, delete, usage across VMs *(spec: `storage.md` §3)*
+- [ ] VM disks: add (new, existing, path), edit, detach with optional image delete *(spec: `storage.md` §4)*
+- [ ] CD-ROM insert and eject *(spec: `storage.md` §4.5)*
+- [ ] Host device passthrough add/remove *(spec: `vm.md` §9.5)*
+- [ ] Shared directories (virtiofs) *(spec: `vm.md` §9.6)*
+
+## 5. Consoles & Logs
+
+- [ ] VNC console in the browser through a server proxy (the graphical console; RDP dropped, SPICE not offered) *(spec: `vm.md` §9.1)*
+  - [ ] Add a `ConsoleTunnel` stream to `svmm-proto` (raw bytes, session id; see architecture §22.6)
+  - [ ] Server: single-use console session tokens, authorization check, WebSocket bridge to the agent stream
+  - [ ] Agent: open console command, read the VNC endpoint from the domain XML, relay to a local unix socket / `127.0.0.1`
+  - [ ] UI: noVNC in a LiveView hook
+  - [ ] Session limits per user and host; close on disconnect
+- [ ] Serial console *(spec: `vm.md` §9.2)*
+- [ ] Desktop viewer file download *(spec: `vm.md` §9.1)*
+- [ ] Log viewer: QEMU log, serial log, libvirt journal, event history *(new; spec: `vm.md` §9.8)*
+
+## 6. Clustering & High Availability (Primary / Replica)
 
 - [ ] TLS configuration for primary / replica communication
 - [ ] Primary / Replica state synchronization & catch-up protocol
 - [ ] Floating IP configuration for server failover
 - [ ] Test primary / replica failover (TLS + floating IP verification)
 
-## 5. Security, Users & Access Control
+## 7. Security, Users & Access Control
 
-- [ ] TLS configuration for server / agent WebSocket/gRPC channel
+- [ ] mTLS for the server / agent gRPC channel (architecture §22.6)
+  - [ ] `svmm_grpc`: require and verify client certificates; bind the CloudEvent `source` to the certificate identity
+  - [ ] Agent: client certificate, CA pinning, TLS 1.3 minimum
+  - [ ] `--insecure` / `GRPC_TLS=false` development only: explicit on both ends, warning at startup and reconnect, documented as never for production
+  - [ ] `svmm pki` command (init CA, issue server cert, enrolment token, sign CSR, rotate, revoke)
+  - [ ] `svmm-agent enroll` (token with CA fingerprint; offline CSR fallback)
+  - [ ] Certificate renewal (systemd timer) and revocation list in EKV
+  - [ ] Document the threat model and the limitation that agent identity is self-declared until mTLS lands
+  - [ ] *(Later)* TPM-bound agent keys, FDO enrolment, WebAuthn for operator login
+  - [ ] *(Future)* Operator pairing with a 5 digit short authentication string: pending hosts (heartbeat only) approved in the UI and added to a cluster, replacing manual token enrolment for interactive installs (architecture §22.6)
 - [ ] User management, being able to create users, log in, etc.
 - [ ] GUI for user management
-- [ ] User permissions
+- [ ] User permissions (viewer, operator, admin roles proposed in the spec, `architecture.md` §6)
+- [ ] Never persist secrets (cloud-init passwords, console credentials) in domain XML or topology
 
-## 6. APIs & Integrations
+## 8. APIs & Integrations
 
 - [ ] Everything available through API for integration
 - [ ] CLI client (`svmm-cli`)
 - [ ] MCP server for LLM tool integration
 
-## 7. Packaging & Distribution
+## 9. Packaging & Distribution
 
 - [ ] Packages for SLES (RPM / zypper spec and systemd units)
+  - [ ] Server package: on first install create the CA and server certificate in `/etc/svmm/pki` (key `0600`, SELinux labels)
+  - [ ] Agent package: generate the agent key locally; no enrolment in the scriptlet; make libvirt VNC listen on a unix socket / localhost only
+  - [ ] Never ship a CA key or a shared key in any package
 - [ ] Packages for Mac OS X (brew formula for agent/CLI)
 - [ ] Containerized deployment artifacts (Containerfile / Compose)

@@ -17,6 +17,8 @@ defmodule SvmmWeb.ConnCase do
 
   use ExUnit.CaseTemplate
 
+  alias Svmm.Auth.EKVBackend
+
   using do
     quote do
       # The default endpoint for testing
@@ -38,7 +40,7 @@ defmodule SvmmWeb.ConnCase do
   @doc "Creates a user, logs the connection in and returns `%{conn: conn, user: name}`."
   def register_and_log_in(%{conn: conn}) do
     name = "user-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
-    :ok = Svmm.Auth.EKVBackend.put_user(name, "password123", ["viewer"])
+    :ok = EKVBackend.put_user(name, "password123", ["viewer"])
     ExUnit.Callbacks.on_exit(fn -> EKV.delete(:svmm_cluster, "auth/users/" <> name) end)
 
     conn = Plug.Test.init_test_session(conn, %{"username" => name})

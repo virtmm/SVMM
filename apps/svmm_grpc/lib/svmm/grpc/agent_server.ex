@@ -21,7 +21,7 @@ defmodule Svmm.Grpc.AgentServer do
 
   @source_prefix "svmm-agent/"
 
-  @spec connect(Enumerable.t(), GRPC.Server.Stream.t()) :: :ok
+  @spec connect(Enumerable.t(), struct()) :: :ok
   def connect(req_enum, stream) do
     handler = self()
 

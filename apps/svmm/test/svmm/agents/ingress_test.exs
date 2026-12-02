@@ -1,10 +1,11 @@
 defmodule Svmm.Agents.IngressTest do
   use ExUnit.Case, async: false
 
-  alias Svmm.Agents.{Event, Ingress, Registry}
+  alias Phoenix.PubSub
+  alias Svmm.Agents.{Command, Commands, Event, Ingress, Registry}
 
   test "handle touches registry and broadcasts to PubSub" do
-    Phoenix.PubSub.subscribe(Svmm.PubSub, "agents")
+    PubSub.subscribe(Svmm.PubSub, "agents")
 
     event = %Event{
       kind: :heartbeat,
@@ -79,9 +80,9 @@ defmodule Svmm.Agents.IngressTest do
 
   describe "command results" do
     test "complete the pending command and are broadcast" do
-      Phoenix.PubSub.subscribe(Svmm.PubSub, Svmm.Agents.Commands.topic())
-      cmd = %Svmm.Agents.Command{id: "ingress-cmd", action: :ping, params: %{echo: ""}}
-      :ok = Svmm.Agents.Commands.track(cmd, "ingress-agent")
+      PubSub.subscribe(Svmm.PubSub, Commands.topic())
+      cmd = %Command{id: "ingress-cmd", action: :ping, params: %{echo: ""}}
+      :ok = Commands.track(cmd, "ingress-agent")
 
       Ingress.handle(%Event{
         kind: :command_result,
@@ -97,14 +98,14 @@ defmodule Svmm.Agents.IngressTest do
       })
 
       assert %{status: :ok, result: %{data: %{"echo" => "x"}}} =
-               Svmm.Agents.Commands.get("ingress-cmd")
+               Commands.get("ingress-cmd")
 
       assert_receive {:command_updated, %{id: "ingress-cmd", status: :ok}}
     end
 
     test "results for unknown commands or from another agent are ignored" do
-      cmd = %Svmm.Agents.Command{id: "ingress-cmd2", action: :ping, params: %{echo: ""}}
-      :ok = Svmm.Agents.Commands.track(cmd, "ingress-agent")
+      cmd = %Command{id: "ingress-cmd2", action: :ping, params: %{echo: ""}}
+      :ok = Commands.track(cmd, "ingress-agent")
 
       for {agent, id} <- [
             {"ingress-agent", "unknown"},
@@ -126,7 +127,7 @@ defmodule Svmm.Agents.IngressTest do
                  })
       end
 
-      assert %{status: :pending} = Svmm.Agents.Commands.get("ingress-cmd2")
+      assert %{status: :pending} = Commands.get("ingress-cmd2")
     end
   end
 end

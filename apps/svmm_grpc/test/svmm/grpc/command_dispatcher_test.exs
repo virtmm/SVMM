@@ -3,6 +3,7 @@ defmodule Svmm.Grpc.CommandDispatcherTest do
 
   alias Svmm.Agents.Command
   alias Svmm.Grpc.CommandDispatcher
+  alias Svmm.Grpc.Transport
 
   setup do
     name = :"dispatcher_#{System.unique_integer([:positive])}"
@@ -46,11 +47,11 @@ defmodule Svmm.Grpc.CommandDispatcherTest do
   end
 
   test "Transport exposes connection state of the dispatcher" do
-    assert Svmm.Grpc.Transport.connected_count() == CommandDispatcher.connected_count()
-    refute Svmm.Grpc.Transport.connected?("nobody")
+    assert Transport.connected_count() == CommandDispatcher.connected_count()
+    refute Transport.connected?("nobody")
 
     assert {:error, _} =
-             Svmm.Grpc.Transport.send_command("nobody", %Svmm.Agents.Command{
+             Transport.send_command("nobody", %Command{
                id: "1",
                action: :start_vm
              })

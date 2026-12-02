@@ -1,8 +1,16 @@
 defmodule Svmm.Grpc.PayloadTest do
   use ExUnit.Case, async: true
 
-  alias Svmm.Agent.V1.{HostHardware, NetworkInterface, OperatingSystem, Registration, Vm}
-  alias Svmm.Agent.V1.{Heartbeat, VmSyncComplete}
+  alias Svmm.Agent.V1.{
+    Heartbeat,
+    HostHardware,
+    NetworkInterface,
+    OperatingSystem,
+    Registration,
+    Vm,
+    VmSyncComplete
+  }
+
   alias Svmm.Grpc.Payload
 
   test "registration maps enums, hardware and nics" do

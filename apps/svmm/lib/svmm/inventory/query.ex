@@ -28,15 +28,15 @@ defmodule Svmm.Inventory.Query do
   @spec vm_sorts() :: [String.t()]
   def vm_sorts, do: @vm_sorts
 
-  @doc "Normalizes host filter params into `%{\"cluster\", \"state\", \"q\"}`."
+  @doc ~S|Normalizes host filter params into `%{"cluster", "state", "q"}`.|
   @spec host_filters(map()) :: filters()
   def host_filters(params), do: take(params, ~w(cluster state q))
 
-  @doc "Normalizes VM filter params into `%{\"cluster\", \"host\", \"state\", \"q\"}`."
+  @doc ~S|Normalizes VM filter params into `%{"cluster", "host", "state", "q"}`.|
   @spec vm_filters(map()) :: filters()
   def vm_filters(params), do: take(params, ~w(cluster host state q))
 
-  @doc "Reads `\"sort\"` and `\"dir\"` from params; anything invalid gives the default (name, ascending)."
+  @doc ~S|Reads `"sort"` and `"dir"` from params; anything invalid gives the default (name, ascending).|
   @spec vm_sort(map()) :: sort()
   def vm_sort(params) do
     case {fetch(params, "sort"), fetch(params, "dir")} do
