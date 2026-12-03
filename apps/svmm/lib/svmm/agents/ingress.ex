@@ -6,7 +6,7 @@ defmodule Svmm.Agents.Ingress do
   the `"agents"` topic:
 
     * **runtime** (in memory): `Svmm.Agents.Registry` (`last_seen`, liveness) and
-      `Svmm.Agents.VmStates` (VM power state);
+      `Svmm.Agents.VmStates` (VM power state) and `Svmm.Agents.VmUsage` (CPU and memory use);
     * **topology** (persistent): `Svmm.Topology` (hosts, connections, VM definitions
       with XML). It is written only when something in it actually changed.
 
@@ -21,12 +21,14 @@ defmodule Svmm.Agents.Ingress do
     * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
       memory_bytes, xml, observed_at}`
     * `:vm_sync_complete` - `%{vm_uuids: [String.t()]}`
+    * `:vm_usage` - `%{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes,
+      memory_used_bytes (nil when unknown)}]}`, one per running VM; kept in `Svmm.Agents.VmUsage`
     * `:command_result` - `%{command_id, status: :ok | :error, error_code, message, data}`;
       completes the pending command in `Svmm.Agents.Commands`
   """
   require Logger
 
-  alias Svmm.Agents.{Commands, Event, Registry, VmStates}
+  alias Svmm.Agents.{Commands, Event, Registry, VmStates, VmUsage}
   alias Svmm.Topology
 
   @spec handle(Event.t()) :: :ok
@@ -40,7 +42,7 @@ defmodule Svmm.Agents.Ingress do
 
   # Large payloads (XML, hardware) belong in the topology, not in the in-memory registry.
   defp registry_metadata(%Event{kind: kind})
-       when kind in [:vm, :vm_sync_complete, :command_result],
+       when kind in [:vm, :vm_sync_complete, :vm_usage, :command_result],
        do: %{}
 
   defp registry_metadata(%Event{kind: :registration, payload: payload}),
@@ -62,6 +64,7 @@ defmodule Svmm.Agents.Ingress do
        when is_binary(uuid) and uuid != "" do
     Topology.delete_vm(ev.agent_id, uuid)
     VmStates.delete(ev.agent_id, uuid)
+    VmUsage.delete(ev.agent_id, uuid)
   end
 
   defp store(%Event{kind: :vm} = ev, now) do
@@ -79,6 +82,9 @@ defmodule Svmm.Agents.Ingress do
     Topology.sync_vms(ev.agent_id, uuids)
     VmStates.sync(ev.agent_id, uuids)
   end
+
+  defp store(%Event{kind: :vm_usage, payload: %{samples: samples}} = ev, now),
+    do: VmUsage.put_samples(ev.agent_id, samples, now)
 
   defp store(%Event{kind: :command_result} = ev, _now) do
     %{command_id: id} = ev.payload

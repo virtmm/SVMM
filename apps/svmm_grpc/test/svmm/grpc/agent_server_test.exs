@@ -113,6 +113,27 @@ defmodule Svmm.Grpc.AgentServerTest do
     GRPC.Stub.end_stream(stream)
   end
 
+  test "usage reports reach the usage store", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    stream = Stub.connect(channel)
+    Phoenix.PubSub.subscribe(Svmm.PubSub, "agents")
+
+    sample = %Svmm.Agent.V1.VmUsage.Sample{
+      vm_uuid: "u1",
+      vcpus: 2,
+      cpu_time_ns: 10,
+      memory_total_bytes: 2048,
+      memory_used_bytes: 1024,
+      memory_used_known: true
+    }
+
+    GRPC.Stub.send_request(stream, Events.new_vm_usage("svmm-agent/#{id}", [sample]))
+
+    assert_receive %Event{kind: :vm_usage, agent_id: ^id}, 5_000
+    assert %{memory_used_bytes: 1024, vcpus: 2} = Svmm.Agents.VmUsage.get(id, "u1")
+    GRPC.Stub.end_stream(stream)
+  end
+
   test "a payload that cannot be decoded is dropped", %{channel: channel} do
     id = "agent-#{System.unique_integer([:positive])}"
     stream = Stub.connect(channel)

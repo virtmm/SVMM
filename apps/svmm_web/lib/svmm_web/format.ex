@@ -11,6 +11,11 @@ defmodule SvmmWeb.Format do
 
   def bytes(n), do: :erlang.float_to_binary(n / 1_048_576, decimals: 0) <> " MiB"
 
+  @doc "A percentage with one decimal, for example `12.3%`; `-` when unknown."
+  @spec percent(number() | nil) :: String.t()
+  def percent(nil), do: "-"
+  def percent(p), do: :erlang.float_to_binary(p * 1.0, decimals: 1) <> "%"
+
   @doc "Relative time such as `12s ago`; `no contact yet` for nil (nothing heard since SVMM started)."
   @spec ago(DateTime.t() | nil, DateTime.t()) :: String.t()
   def ago(nil, _now), do: "no contact yet"

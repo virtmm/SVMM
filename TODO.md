@@ -8,10 +8,12 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 - [x] Real libvirt `Hypervisor` for `svmm-agent` (`internal/libvirt`, CGO bindings `libvirt.org/go/libvirt`, mockable `Conn`/`Domain` interfaces)
 - [x] `svmm-agent` reports `registration`, `vm`, and `vm_sync_complete` from libvirt (`Agent.announce`)
-- [ ] Collect live VM CPU and memory usage from libvirt domain statistics *(spec: `vm.md` §7)*
+- [x] Collect live VM CPU and memory usage from libvirt domain statistics (`vm_usage` event every 10 s; CPU % from two samples, memory from the balloon driver; runtime only) *(spec: `vm.md` §7)*
+  - [ ] Disk (block) usage and history/graphs
 - [x] Agent reconnect resilience (exponential backoff & reconnect handshake)
 - [x] Report host capabilities: libvirt and hypervisor version, hardware virtualization, max vCPUs, guest architectures, available tools (shown on the host page; node memory is already in the hardware) *(spec: `architecture.md` §5)*
-- [ ] Report domain and hypervisor capabilities used as feature gates *(spec: `vm.md` §3)*
+- [x] Report domain and hypervisor capabilities used as feature gates (`DomainCapabilities` in the registration, `Svmm.Capabilities` gates; used by the host page and the create form) *(spec: `vm.md` §3)*
+  - [ ] Capabilities for every guest architecture and machine type, not only the host's own
 - [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
 - [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
 - [ ] Re-emit state after changes libvirt gives no event for (snapshots, volumes, autostart, migrated-away VMs) *(spec: `architecture.md` §4)*
@@ -34,6 +36,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] VM settings: memory, vCPU and topology, CPU mode/model, firmware, TPM, watchdog, vsock, boot order *(spec: `vm.md` §6)*
 - [ ] "Changes pending" indicator with shutdown-and-restart action *(spec: `vm.md` §6.8)*
 - [ ] Snapshots: list, create (internal/external), revert, delete *(spec: `vm.md` §8)*
+- [x] Create VM button on the host page (host preselected)
 - [x] Create VM from options (x86_64 and aarch64 hosts): ISO path on the host, PXE, existing disk image or none; new qcow2/raw disk made through the libvirt storage API; scheduler picks the host; UI at `/vms/new` with Options and XML tabs. not tried against a real libvirt yet *(spec: `vm.md` §10)*
 - [ ] Create VM from a URL (download), cloud image, disk size and format choices beyond qcow2/raw
 - [ ] Cloud-init install (agent builds the seed), OS auto-detect from osinfo-db XML; unattended OS install is a later decision *(spec: `vm.md` §10.3, §10.6)*
@@ -45,7 +48,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Show number of hosts, CPU, memory available on each host (`/hosts`, `/hosts/:uuid`)
 - [x] Show Keepalive state (alive/offline from `last_seen`, see `docs/inventory-views.md`)
 - [x] Show XML of the VM (`/vms/:agent_id/:uuid`)
-- [ ] Show running VM CPU and memory usage in UI (usage vs. allocated configuration) *(spec: `vm.md` §7)*
+- [x] Show running VM CPU and memory usage in UI (bars on the VM page, CPU column in the list) *(spec: `vm.md` §7)*
 - [ ] Show networks and storage pools configured in KVM host
 - [ ] Show network interfaces and virtual disks configured inside the VM
 - [ ] VM list filter by name and state; state labels *(spec: `vm.md` §5.3)*

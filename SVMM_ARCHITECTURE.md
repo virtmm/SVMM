@@ -1265,6 +1265,7 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware, host capabilities) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics, capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization, max_vcpus, guest_architectures, available_tools}} \| nil}`. Capabilities are stored with the host and shown on the host page. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
 | `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
 | `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
+| `io.svmm.agent.vm_usage.v1` | agent → server | `svmm.agent.v1.VmUsage` (one sample per running VM: summed vCPU time in ns, memory total and used) | `kind: :vm_usage`, `payload: %{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes, memory_used_bytes \| nil}]}` |
 
 `Svmm.Grpc.Payload` converts the protobuf structs to these plain maps; `Svmm.Agents.Ingress` stores registration and VM data through `Svmm.Inventory` (see `docs/inventory-views.md`) and broadcasts the event on `"agents"`.
 
@@ -1567,3 +1568,31 @@ Rules:
   libvirt is asked for in the browser and sent straight to the VNC server.
 * Serial console: same session and tunnel, `kind: :serial`. The agent opens the first `<console type="pty">` with `virDomainOpenConsole` when it accepts the command, so "ok" means the console exists and is free (libvirt allows one client). It works on session connections too. The browser side is xterm.js (vendored). Adding a pty console to a VM that has none is not done.
 * Not done: VNC on session (user-level) connections, backpressure on the relay.
+
+### 21.9 Usage and capability gates
+
+**Usage.** Every `usage_interval` (10 s) the agent samples the running domains with
+`virConnectGetAllDomainStats(STATE|BALLOON|VCPU, RUNNING)` and sends one `vm_usage` event with counters,
+not percentages: the summed vCPU time and the balloon sizes (the first time it sees a VM it also asks
+libvirt for a 10 s memory-stats period, once; if that fails the VM reports CPU only). Used memory is
+`balloon.current - balloon.usable`, known only once the guest's balloon driver has reported. The server
+keeps the latest sample per VM in `Svmm.Agents.VmUsage` (ETS, runtime layer, never persisted) and computes
+CPU % from two consecutive samples: CPU time used divided by `wall time x vCPUs`, capped at 100. The first
+sample, a counter that went back (VM restart) and a missing time give no percentage. A VM absent from a
+report is not running, so its entry is dropped; an entry not refreshed for 60 s reads as absent. The value is
+added to the VM view (`usage`) by `Svmm.Inventory` only for live hosts and running VMs.
+
+**Capabilities.** The registration's `HostCapabilities.domain` (`DomainCapabilities`) carries what libvirt's
+domain capabilities say for the host's own architecture and default machine: max vCPUs, UEFI loader,
+firmware values, CPU models, disk buses, SPICE/VNC, TPM, interface backends, plus disk and external snapshot
+support from the hypervisor capabilities. `Svmm.Capabilities.gate/3` turns them into `:yes`, `:no` or
+`:unknown` for a feature (the rules of the Cockpit machines spec, section 3.3, including the libvirt
+version and connection-type rules for shared directories and network boot). `:unknown` (an agent that did
+not say) lets the feature through and leaves refusal to the agent. The host page shows the capabilities and
+every gate; the create form disables UEFI and network boot for a host that cannot do them and refuses them
+if sent anyway.
+
+**System over session.** A machine can have a system and a session agent, sharing one host record. The system
+connection sees more (all domains, full capabilities), so it has priority: a session registration never
+overwrites the host's hardware or capabilities once a system connection has described it, in either order of
+arrival (`Svmm.Topology.register/3`). The scheduler likewise prefers the system connection of a host.

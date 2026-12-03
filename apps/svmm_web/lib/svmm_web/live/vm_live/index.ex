@@ -210,6 +210,7 @@ defmodule SvmmWeb.VmLive.Index do
               <.sort_header col="cluster" label="Cluster" sort={@sort} />
               <.sort_header col="vcpus" label="vCPU" sort={@sort} class="text-right" />
               <.sort_header col="memory" label="Memory" sort={@sort} class="text-right" />
+              <th class="px-4 py-2 text-right uppercase">CPU</th>
             </tr>
           </thead>
           <tbody id="vms" phx-update="stream" class="divide-y divide-base-300">
@@ -241,6 +242,9 @@ defmodule SvmmWeb.VmLive.Index do
               <td class="px-4 py-2">{vm.cluster_name}</td>
               <td class="px-4 py-2 text-right tabular-nums">{vm.vcpus}</td>
               <td class="px-4 py-2 text-right tabular-nums">{Format.bytes(vm.memory_bytes)}</td>
+              <td class="px-4 py-2 text-right tabular-nums" data-role="cpu">
+                {Format.percent(vm.usage && vm.usage.cpu_percent)}
+              </td>
             </tr>
           </tbody>
         </table>

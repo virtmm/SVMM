@@ -48,8 +48,23 @@ defmodule SvmmWeb.HostLive.Show do
     end
   end
 
+  # The features that depend on what the host can do, with their label.
+  @gates [
+    uefi: "UEFI firmware",
+    tpm: "Virtual TPM",
+    spice: "SPICE graphics",
+    vnc: "VNC graphics",
+    snapshots: "Snapshots",
+    external_snapshots: "External snapshots",
+    shared_directories: "Shared directories",
+    pxe: "Network boot (PXE)",
+    add_disk: "Adding disks"
+  ]
+
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :gates, @gates)
+
     ~H"""
     <Layouts.app flash={@flash} current_user={@current_user} active={:hosts}>
       <.link navigate={~p"/hosts"} class="text-sm text-base-content/60 hover:underline">
@@ -58,9 +73,29 @@ defmodule SvmmWeb.HostLive.Show do
 
       <div class={["mt-2", !@host.alive? && "opacity-80"]}>
         <.page_header title={Format.host_name(@host)} subtitle={@host.uuid}>
-          <:actions><.alive_badge alive={@host.alive?} /></:actions>
+          <:actions>
+            <.link
+              :if={@host.alive?}
+              navigate={~p"/vms/new?host=#{@host.uuid}"}
+              id="create-vm-link"
+              class="rounded-md border border-primary px-3 py-1.5 text-sm text-primary hover:bg-primary/10"
+            >
+              Create VM
+            </.link>
+            <.alive_badge alive={@host.alive?} />
+          </:actions>
         </.page_header>
       </div>
+
+      <p
+        :if={@host.limited_visibility?}
+        id="session-only"
+        class="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+      >
+        This host is only reachable through a session (unprivileged) libvirt connection. It sees just
+        one user's VMs and offers no graphical console, network boot or system networks. Install the
+        agent with a system connection (qemu:///system) for the full picture.
+      </p>
 
       <section class="grid gap-6 lg:grid-cols-2">
         <div>
@@ -195,6 +230,72 @@ defmodule SvmmWeb.HostLive.Show do
         </dl>
       </section>
 
+      <section class="mt-8" aria-labelledby="guest-title">
+        <h2
+          id="guest-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          What VMs can use here
+        </h2>
+        <.empty_state
+          :if={@host.capabilities[:domain] == nil}
+          id="guest-empty"
+          message="This host has not reported what its guests can use (older agent, or libvirt could not say). Features are offered and the agent refuses what it cannot do."
+        />
+        <div :if={@host.capabilities[:domain]} class="space-y-3">
+          <dl
+            id="guest-caps"
+            class="divide-y divide-base-300 rounded-xl border border-base-300 text-sm"
+          >
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">Architecture / machine</dt>
+              <dd id="guest-arch">
+                {@host.capabilities.domain.arch} / {present(@host.capabilities.domain.machine)}
+              </dd>
+            </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">Max vCPUs of this machine type</dt>
+              <dd id="guest-max-vcpus">
+                {present(positive(@host.capabilities.domain.max_vcpus))}
+              </dd>
+            </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">Disk buses</dt>
+              <dd id="guest-buses">{names(@host.capabilities.domain.disk_bus_types)}</dd>
+            </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">Host CPU model</dt>
+              <dd id="guest-cpu-model">{present(@host.capabilities.domain.cpu_host_model)}</dd>
+            </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">CPU models</dt>
+              <dd id="guest-cpu-models">{length(@host.capabilities.domain.cpu_models)}</dd>
+            </div>
+          </dl>
+        </div>
+        <ul id="feature-gates" class="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+          <li
+            :for={{feature, label} <- @gates}
+            id={"gate-#{feature}"}
+            data-answer={gate(@host, feature)}
+            class="flex items-start justify-between gap-3 rounded-lg border border-base-300 px-3 py-2"
+          >
+            <span>{label}</span>
+            <span
+              class={[
+                "text-xs font-medium",
+                gate(@host, feature) == :yes && "text-success",
+                gate(@host, feature) == :no && "text-warning",
+                gate(@host, feature) == :unknown && "text-base-content/50"
+              ]}
+              title={if gate(@host, feature) == :no, do: Svmm.Capabilities.reason(feature)}
+            >
+              {gate_text(gate(@host, feature))}
+            </span>
+          </li>
+        </ul>
+      </section>
+
       <section class="mt-8">
         <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
           Network interfaces
@@ -276,6 +377,18 @@ defmodule SvmmWeb.HostLive.Show do
       label -> label
     end
   end
+
+  defp gate(host, feature),
+    do: Svmm.Capabilities.gate(host.capabilities, feature, connection_type(host))
+
+  # The most capable connection of the host decides (a system one beats a session one).
+  defp connection_type(%{connections: connections}) do
+    if Enum.any?(connections, &(&1.connection_type == :system)), do: :system, else: :session
+  end
+
+  defp gate_text(:yes), do: "available"
+  defp gate_text(:no), do: "not available"
+  defp gate_text(:unknown), do: "unknown"
 
   defp present(value) when value in [nil, ""], do: "unknown"
   defp present(value), do: value

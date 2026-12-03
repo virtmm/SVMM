@@ -127,6 +127,9 @@ defmodule Svmm.Grpc.AgentServer do
       type == Events.type_vm_sync_complete() ->
         ev |> Events.parse_vm_sync_complete() |> wrap(:vm_sync_complete)
 
+      type == Events.type_vm_usage() ->
+        ev |> Events.parse_vm_usage() |> wrap(:vm_usage)
+
       type == Events.type_command_result() ->
         decode_result(ev)
 

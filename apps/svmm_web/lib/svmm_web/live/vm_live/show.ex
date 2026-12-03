@@ -173,6 +173,26 @@ defmodule SvmmWeb.VmLive.Show do
     end
   end
 
+  # Memory: the guest tells how much it uses only once its balloon driver reports;
+  # until then the bar says "waiting".
+  defp memory_percent(%{memory_used_bytes: used, memory_total_bytes: total})
+       when is_integer(used) and is_integer(total) and total > 0,
+       do: 100 * used / total
+
+  defp memory_percent(_usage), do: nil
+
+  defp memory_detail(%{memory_used_bytes: used, memory_total_bytes: total} = usage)
+       when is_integer(used) and is_integer(total) and total > 0,
+       do:
+         "#{Format.bytes(used)} of #{Format.bytes(total)} (#{Format.percent(memory_percent(usage))})"
+
+  defp memory_detail(_usage), do: nil
+
+  defp cpu_detail(%{cpu_percent: pct}, vcpus) when is_float(pct),
+    do: "#{Format.percent(pct)} of #{vcpus} vCPU#{if vcpus == 1, do: "", else: "s"}"
+
+  defp cpu_detail(_usage, _vcpus), do: nil
+
   defp status_label(:pending), do: "pending"
   defp status_label(:ok), do: "done"
   defp status_label(:error), do: "failed"
@@ -305,6 +325,26 @@ defmodule SvmmWeb.VmLive.Show do
           <dd>{@vm.vcpus} / {Format.bytes(@vm.memory_bytes)}</dd>
         </div>
       </dl>
+
+      <section
+        :if={@vm.alive? and @vm.effective_state in [:running, :blocked]}
+        id="vm-usage"
+        class="mt-4 grid gap-4 sm:grid-cols-2"
+        aria-label="Usage"
+      >
+        <.usage_bar
+          id="usage-memory"
+          label="Memory"
+          percent={memory_percent(@vm.usage)}
+          detail={memory_detail(@vm.usage)}
+        />
+        <.usage_bar
+          id="usage-cpu"
+          label="CPU"
+          percent={@vm.usage && @vm.usage.cpu_percent}
+          detail={cpu_detail(@vm.usage, @vm.vcpus)}
+        />
+      </section>
 
       <p :if={!@vm.alive?} class="mt-3 text-sm text-base-content/60">
         The host is offline. Power state is unknown; the XML below is the last one reported.

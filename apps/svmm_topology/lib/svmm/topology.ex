@@ -114,6 +114,15 @@ defmodule Svmm.Topology do
   cluster assignment afterwards, refreshes its hardware and upserts the connection.
   Writes nothing when neither changed.
 
+  A **system** connection has priority over a **session** one for the host's data
+  (hardware, capabilities): a session registration does not overwrite what a system
+  connection of the same host reported. When the system connection registers, it
+  always overwrites.
+
+  A **system** connection has priority over a **session** one for the host's data
+  (hardware, capabilities): a session registration does not overwrite what a system
+  connection of the same host reported, whatever the order they arrive in.
+
   A registration without a host (`libvirt_status: :unavailable`) still upserts the
   connection, so the agent is known. The connection keeps the host it had before,
   or has `host_uuid: nil` if it never had one.
@@ -146,7 +155,14 @@ defmodule Svmm.Topology do
       libvirt_error: ""
     }
 
-    host_changed? = put_if_changed(@hosts <> uuid, host, previous)
+    # A session agent sees less than a system one (its own user's domains, fewer
+    # capabilities): once a system connection has described the host, the session
+    # one only adds its connection.
+    host_changed? =
+      if session_yields?(payload, agent_id, uuid, previous),
+        do: false,
+        else: put_if_changed(@hosts <> uuid, host, previous)
+
     conn_changed? = put_if_changed(@connections <> agent_id, connection, get_connection(agent_id))
     if host_changed? or conn_changed?, do: changed()
     :ok
@@ -170,6 +186,16 @@ defmodule Svmm.Topology do
   end
 
   def register(_agent_id, _payload, _now), do: {:error, :invalid_registration}
+
+  # True when this is a session registration and another, system connection already
+  # describes the host.
+  defp session_yields?(%{connection_type: :session}, agent_id, uuid, %{}) do
+    Enum.any?(list_connections(), fn conn ->
+      conn.host_uuid == uuid and conn.connection_type == :system and conn.agent_id != agent_id
+    end)
+  end
+
+  defp session_yields?(_payload, _agent_id, _uuid, _previous), do: false
 
   # A down libvirt cannot tell how the agent connects: keep what was known.
   defp previous_type(%{connection_type: type}, %{connection_type: :unknown}), do: type

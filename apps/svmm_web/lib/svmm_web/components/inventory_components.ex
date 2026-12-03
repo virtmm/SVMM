@@ -55,6 +55,41 @@ defmodule SvmmWeb.InventoryComponents do
     """
   end
 
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  # 0..100, or nil while nothing can be said yet.
+  attr :percent, :any, default: nil
+  attr :detail, :string, default: nil
+
+  @doc "A usage bar; turns red above 90 %. With no percentage it says it is waiting."
+  def usage_bar(assigns) do
+    assigns = assign(assigns, :width, if(assigns.percent, do: min(max(assigns.percent, 0), 100)))
+
+    ~H"""
+    <div id={@id} class="min-w-48">
+      <div class="mb-1 flex justify-between text-xs">
+        <span class="text-base-content/60">{@label}</span>
+        <span class="tabular-nums" data-role="detail">{@detail || "waiting"}</span>
+      </div>
+      <div
+        class="h-2 overflow-hidden rounded-full bg-base-300"
+        role="progressbar"
+        aria-label={@label}
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={@width && round(@width)}
+      >
+        <div
+          :if={@width}
+          class={["h-full rounded-full", if(@width > 90, do: "bg-error", else: "bg-primary")]}
+          style={"width: #{@width}%"}
+        >
+        </div>
+      </div>
+    </div>
+    """
+  end
+
   attr :state, :atom, required: true
 
   def state_badge(assigns) do

@@ -11,7 +11,7 @@ defmodule Svmm.Inventory do
   Cluster management is delegated to `Svmm.Topology`.
   """
 
-  alias Svmm.Agents.{Liveness, Registry, VmStates}
+  alias Svmm.Agents.{Liveness, Registry, VmStates, VmUsage}
   alias Svmm.Topology
 
   @type host_view :: map()
@@ -164,6 +164,10 @@ defmodule Svmm.Inventory do
       cluster_name: cluster_name(cluster_id, ctx),
       connection_type: conn && conn.connection_type,
       alive?: alive?,
+      usage:
+        if(alive? and state in [:running, :blocked],
+          do: VmUsage.get(vm.agent_id, vm.uuid, ctx.now)
+        ),
       effective_state: if(alive?, do: state, else: :unknown_host_offline)
     })
   end

@@ -42,15 +42,21 @@ defmodule SvmmWeb.VmLive.New do
   }
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     if connected?(socket), do: Phoenix.PubSub.subscribe(Svmm.PubSub, Commands.topic())
 
     {:ok,
      socket
      |> assign(page_title: "Create VM", command: nil, created: nil, failure: nil, error: nil)
      |> assign(tries: 0)
-     |> assign_form(@defaults, [])
-     |> load_hosts()}
+     |> load_hosts()
+     |> prefill_host(params["host"])}
+  end
+
+  # `/vms/new?host=UUID` (the Create VM button of a host page) comes with that host chosen.
+  defp prefill_host(socket, uuid) do
+    known? = Enum.any?(socket.assigns.hosts, &(&1.uuid == uuid))
+    assign_form(socket, if(known?, do: %{@defaults | "host" => uuid}, else: @defaults), [])
   end
 
   @impl true
@@ -126,9 +132,12 @@ defmodule SvmmWeb.VmLive.New do
     if socket.assigns.command do
       {:noreply, socket}
     else
+      refused = gate_errors(params, socket.assigns.hosts)
+
       case source(params) do
-        {:ok, source} -> {:noreply, submit(socket, params, source)}
-        {:error, errors} -> {:noreply, assign_form(socket, params, errors)}
+        {:ok, source} when refused == [] -> {:noreply, submit(socket, params, source)}
+        {:ok, _source} -> {:noreply, assign_form(socket, params, refused)}
+        {:error, errors} -> {:noreply, assign_form(socket, params, errors ++ refused)}
       end
     end
   end
@@ -212,8 +221,60 @@ defmodule SvmmWeb.VmLive.New do
         {label, h.uuid}
       end
 
-    assign(socket, host_options: [{"Automatic (the scheduler chooses)", ""} | options])
+    assign(socket,
+      hosts: hosts,
+      host_options: [{"Automatic (the scheduler chooses)", ""} | options]
+    )
   end
+
+  # What the chosen host can do. With "Automatic" nothing is known in advance, so
+  # the answer is :unknown and the agent that gets the work has the last word.
+  defp gate(hosts, params, feature) do
+    case Enum.find(hosts, &(&1.uuid == params["host"])) do
+      nil ->
+        :unknown
+
+      host ->
+        type =
+          if Enum.any?(host.connections, &(&1.connection_type == :system)),
+            do: :system,
+            else: :session
+
+        Svmm.Capabilities.gate(host.capabilities, feature, type)
+    end
+  end
+
+  defp session_only?(hosts, params) do
+    case Enum.find(hosts, &(&1.uuid == params["host"])) do
+      nil -> false
+      host -> host.limited_visibility?
+    end
+  end
+
+  # Options the chosen host cannot honour, refused before anything is sent.
+  defp gate_errors(%{"tab" => "xml"}, _hosts), do: []
+
+  defp gate_errors(params, hosts) do
+    for {feature, field, wanted?} <- [
+          {:uefi, :firmware, params["firmware"] == "uefi"},
+          {:pxe, :source_kind, params["source_kind"] == "pxe"}
+        ],
+        wanted?,
+        gate(hosts, params, feature) == :no do
+      {field, Svmm.Capabilities.reason(feature)}
+    end
+  end
+
+  # An option the chosen host cannot do stays visible but cannot be picked.
+  defp uefi_option(:no),
+    do: [key: "UEFI (not available on this host)", value: "uefi", disabled: true]
+
+  defp uefi_option(_), do: {"UEFI", "uefi"}
+
+  defp pxe_option(:no),
+    do: [key: "Network boot (not available on this host)", value: "pxe", disabled: true]
+
+  defp pxe_option(_), do: {"Network boot (PXE)", "pxe"}
 
   defp schedule_error(:no_host_available),
     do:
@@ -250,6 +311,9 @@ defmodule SvmmWeb.VmLive.New do
         options?: assigns.params["tab"] != "xml",
         new_disk?: assigns.params["disk_kind"] in ~w(new_qcow2 new_raw),
         existing_disk?: assigns.params["disk_kind"] == "existing",
+        session_only?: session_only?(assigns.hosts, assigns.params),
+        uefi_gate: gate(assigns.hosts, assigns.params, :uefi),
+        pxe_gate: gate(assigns.hosts, assigns.params, :pxe),
         iso?: assigns.params["source_kind"] == "iso"
       )
 
@@ -317,6 +381,14 @@ defmodule SvmmWeb.VmLive.New do
         </p>
       </div>
       <p
+        :if={@session_only?}
+        id="session-only"
+        class="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+      >
+        This host only has a session libvirt connection: the VM will belong to that user, and it
+        gets no graphical console in SVMM, no network boot and no system networks.
+      </p>
+      <p
         :if={@locked?}
         id="create-pending"
         class="mb-4 animate-pulse rounded-lg border border-info/40 bg-info/10 px-4 py-2 text-sm"
@@ -368,7 +440,7 @@ defmodule SvmmWeb.VmLive.New do
               label="Installation source"
               options={[
                 {"ISO image on the host", "iso"},
-                {"Network boot (PXE)", "pxe"},
+                pxe_option(@pxe_gate),
                 {"None (boot from disk)", "none"}
               ]}
             />
@@ -382,7 +454,7 @@ defmodule SvmmWeb.VmLive.New do
               field={@form[:firmware]}
               type="select"
               label="Firmware"
-              options={[{"BIOS", "bios"}, {"UEFI", "uefi"}]}
+              options={[{"BIOS", "bios"}, uefi_option(@uefi_gate)]}
             />
             <.input field={@form[:network]} label="Network (default: default)" />
             <.input field={@form[:vnc]} type="checkbox" label="Graphical console (VNC)" />

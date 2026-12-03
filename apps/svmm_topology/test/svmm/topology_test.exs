@@ -72,6 +72,44 @@ defmodule Svmm.TopologyTest do
     end
   end
 
+  describe "system connection priority" do
+    defp richer,
+      do: %{capabilities: %{libvirt_version: "10.10.2", domain: %{uefi: true}}, cpu_count: 16}
+
+    defp poorer, do: %{capabilities: %{libvirt_version: "10.10.2"}, cpu_count: 4}
+
+    test "a session registration after a system one does not overwrite the host" do
+      :ok = Topology.register("sys", registration("hp", :system, richer()), @now)
+      :ok = Topology.register("ses", registration("hp", :session, poorer()), @now)
+
+      assert %{cpu_count: 16, capabilities: %{domain: %{uefi: true}}} = Topology.get_host("hp")
+      # The session connection is still recorded, on the same host.
+      assert %{host_uuid: "hp", connection_type: :session} = Topology.get_connection("ses")
+    end
+
+    test "a system registration after a session one replaces the host data" do
+      :ok = Topology.register("ses", registration("hq", :session, poorer()), @now)
+      assert %{cpu_count: 4} = Topology.get_host("hq")
+
+      :ok = Topology.register("sys", registration("hq", :system, richer()), @now)
+      assert %{cpu_count: 16} = Topology.get_host("hq")
+
+      # And a later session registration keeps it.
+      :ok = Topology.register("ses", registration("hq", :session, poorer()), @now)
+      assert %{cpu_count: 16} = Topology.get_host("hq")
+    end
+
+    test "the system agent itself and other hosts' session agents are unaffected" do
+      :ok = Topology.register("sys", registration("hr", :system, richer()), @now)
+      :ok = Topology.register("sys", registration("hr", :system, poorer()), @now)
+      assert %{cpu_count: 4} = Topology.get_host("hr")
+
+      :ok = Topology.register("sys", registration("hs", :system, richer()), @now)
+      :ok = Topology.register("ses", registration("ht", :session, poorer()), @now)
+      assert %{cpu_count: 4} = Topology.get_host("ht")
+    end
+  end
+
   describe "clusters" do
     test "create, rename, list and name rules" do
       assert {:ok, c} = Topology.create_cluster("  Prod  ")

@@ -7,14 +7,9 @@ defmodule Svmm.Agents.VmStates do
   a VM lives in `Svmm.Topology`). Until an agent reports again, a VM has no state
   here and reads as `:unknown`.
 
-  Backed by a public ETS table owned by this process, so reads never block.
+  Backed by a public ETS table (owned by `Svmm.Agents.VmTables`), so reads never block.
   """
-  use GenServer
-
   @table __MODULE__
-
-  @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @spec put(String.t(), String.t(), atom()) :: :ok
   def put(agent_id, vm_uuid, state) do
@@ -49,11 +44,5 @@ defmodule Svmm.Agents.VmStates do
     end
 
     :ok
-  end
-
-  @impl true
-  def init(_opts) do
-    :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
-    {:ok, nil}
   end
 end

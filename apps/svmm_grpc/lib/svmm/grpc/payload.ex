@@ -7,6 +7,7 @@ defmodule Svmm.Grpc.Payload do
 
   alias Svmm.Agent.V1.{
     CommandResult,
+    DomainCapabilities,
     Heartbeat,
     HostCapabilities,
     HostHardware,
@@ -14,7 +15,7 @@ defmodule Svmm.Grpc.Payload do
     OperatingSystem
   }
 
-  alias Svmm.Agent.V1.{Registration, Vm, VmSyncComplete}
+  alias Svmm.Agent.V1.{Registration, Vm, VmSyncComplete, VmUsage}
 
   @spec from_proto(atom(), struct()) :: map()
   def from_proto(:heartbeat, %Heartbeat{} = hb),
@@ -49,6 +50,9 @@ defmodule Svmm.Grpc.Payload do
 
   def from_proto(:vm_sync_complete, %VmSyncComplete{vm_uuids: uuids}), do: %{vm_uuids: uuids}
 
+  def from_proto(:vm_usage, %VmUsage{samples: samples}),
+    do: %{samples: Enum.map(samples, &usage_sample/1)}
+
   # The id of the command being answered is a CloudEvent attribute, so the caller adds
   # `:command_id` (see `Svmm.Grpc.AgentServer`).
   def from_proto(:command_result, %CommandResult{} = result) do
@@ -57,6 +61,18 @@ defmodule Svmm.Grpc.Payload do
       error_code: error_code(result.error_code),
       message: result.message,
       data: result.data
+    }
+  end
+
+  # Memory use is nil when the guest does not tell (no balloon driver yet).
+  defp usage_sample(%VmUsage.Sample{} = s) do
+    %{
+      vm_uuid: s.vm_uuid,
+      observed_at: timestamp(s.observed_at),
+      vcpus: s.vcpus,
+      cpu_time_ns: s.cpu_time_ns,
+      memory_total_bytes: s.memory_total_bytes,
+      memory_used_bytes: if(s.memory_used_known, do: s.memory_used_bytes)
     }
   end
 
@@ -103,6 +119,30 @@ defmodule Svmm.Grpc.Payload do
       guest_architectures: c.guest_architectures,
       available_tools: c.available_tools
     }
+    |> put_domain(c.domain)
+  end
+
+  # What a guest can use. Left out when the agent could not say, so that the feature
+  # gates read it as unknown and not as "nothing supported".
+  defp put_domain(caps, nil), do: caps
+
+  defp put_domain(caps, %DomainCapabilities{} = d) do
+    Map.put(caps, :domain, %{
+      arch: d.arch,
+      machine: d.machine,
+      max_vcpus: d.max_vcpus,
+      uefi: d.uefi,
+      firmware_values: d.firmware_values,
+      cpu_models: d.cpu_models,
+      cpu_host_model: d.cpu_host_model,
+      disk_bus_types: d.disk_bus_types,
+      spice: d.spice,
+      vnc: d.vnc,
+      tpm: d.tpm,
+      interface_backends: d.interface_backends,
+      disk_snapshot: d.disk_snapshot,
+      external_snapshot: d.external_snapshot
+    })
   end
 
   defp os(nil), do: %{}
