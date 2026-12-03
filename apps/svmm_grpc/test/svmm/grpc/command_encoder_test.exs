@@ -37,6 +37,13 @@ defmodule Svmm.Grpc.CommandEncoderTest do
     assert {:ok, %{vm_uuid: "u"}} = Events.parse_resume_vm(ev)
   end
 
+  test "open_console carries the VM and the session key" do
+    assert {:ok, ev} = encode(:open_console, %{vm_uuid: "u", session_key: "secret"})
+
+    assert {:ok, %{vm_uuid: "u", session_key: "secret", kind: :KIND_VNC}} =
+             Events.parse_open_console(ev)
+  end
+
   test "full_refresh" do
     assert {:ok, ev} = encode(:full_refresh, %{})
     assert {:ok, _} = Events.parse_full_refresh(ev)

@@ -16,6 +16,18 @@ defmodule Svmm.Agents.CommandsTest do
 
   defp ok_result, do: %{status: :ok, error_code: nil, message: "", data: %{"echo" => "hi"}}
 
+  test "a console session key is not kept in the record", %{server: s} do
+    :ok =
+      Commands.track(
+        cmd("c1", :open_console, %{vm_uuid: "u", session_key: "secret"}),
+        "agent-1",
+        s
+      )
+
+    assert %{params: params} = Commands.get("c1", s)
+    assert params == %{vm_uuid: "u"}
+  end
+
   test "a tracked command is pending and broadcast", %{server: s} do
     :ok = Commands.track(cmd("c1", :start_vm, %{vm_uuid: "u"}), "agent-1", s)
 

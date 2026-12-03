@@ -4,6 +4,8 @@ defmodule SvmmScheduler.Placement do
 
     * VM actions (`:start_vm`, `:stop_vm`, `:reboot_vm`, `:pause_vm`, `:resume_vm`)
       run on the agent that owns the VM. The VM must be known, and its host alive.
+    * `:open_console` runs on the agent that owns the VM too, but only over a **system**
+      connection: a user-level (session) libvirt does not offer consoles.
     * `:ping` and `:full_refresh` are about one agent, so the caller must name it
       (`agent_id`).
 
@@ -11,7 +13,7 @@ defmodule SvmmScheduler.Placement do
   a host among the live ones.
   """
 
-  @vm_actions [:start_vm, :stop_vm, :reboot_vm, :pause_vm, :resume_vm]
+  @vm_actions [:start_vm, :stop_vm, :reboot_vm, :pause_vm, :resume_vm, :open_console]
   @agent_actions [:ping, :full_refresh]
 
   @doc "Actions that target an existing VM."
@@ -24,11 +26,16 @@ defmodule SvmmScheduler.Placement do
   """
   @spec target(atom(), map(), String.t() | nil, [map()]) ::
           {:ok, String.t()}
-          | {:error, :vm_not_found | :ambiguous_vm | :host_offline | :agent_required}
+          | {:error,
+             :vm_not_found
+             | :ambiguous_vm
+             | :host_offline
+             | :agent_required
+             | :console_unsupported}
           | {:error, :unknown_action | :invalid_params}
   def target(action, params, pin, vms) when action in @vm_actions do
     case Map.get(params, :vm_uuid) do
-      uuid when is_binary(uuid) and uuid != "" -> owner(vms, uuid, pin)
+      uuid when is_binary(uuid) and uuid != "" -> owner(vms, uuid, pin, action)
       _ -> {:error, :invalid_params}
     end
   end
@@ -39,15 +46,25 @@ defmodule SvmmScheduler.Placement do
 
   def target(_action, _params, _pin, _vms), do: {:error, :unknown_action}
 
-  defp owner(vms, uuid, pin) do
+  defp owner(vms, uuid, pin, action) do
     candidates =
       Enum.filter(vms, fn vm -> vm.uuid == uuid and (pin == nil or vm.agent_id == pin) end)
 
     case candidates do
-      [] -> {:error, :vm_not_found}
-      [%{alive?: true, agent_id: agent_id}] -> {:ok, agent_id}
-      [_offline] -> {:error, :host_offline}
-      _several -> {:error, :ambiguous_vm}
+      [] ->
+        {:error, :vm_not_found}
+
+      [%{alive?: true, connection_type: type}] when action == :open_console and type != :system ->
+        {:error, :console_unsupported}
+
+      [%{alive?: true, agent_id: agent_id}] ->
+        {:ok, agent_id}
+
+      [_offline] ->
+        {:error, :host_offline}
+
+      _several ->
+        {:error, :ambiguous_vm}
     end
   end
 end

@@ -21,6 +21,10 @@ defmodule Svmm.Grpc.AgentServer do
 
   @source_prefix "svmm-agent/"
 
+  @doc "The console tunnel RPC; see `Svmm.Grpc.ConsoleTunnel`."
+  @spec console_tunnel(Enumerable.t(), GRPC.Server.Stream.t()) :: :ok
+  defdelegate console_tunnel(req_enum, stream), to: Svmm.Grpc.ConsoleTunnel, as: :run
+
   @spec connect(Enumerable.t(), struct()) :: :ok
   def connect(req_enum, stream) do
     handler = self()

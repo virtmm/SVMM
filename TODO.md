@@ -64,12 +64,16 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 5. Consoles & Logs
 
-- [ ] VNC console in the browser through a server proxy (the graphical console; RDP dropped, SPICE not offered) *(spec: `vm.md` §9.1)*
-  - [ ] Add a `ConsoleTunnel` stream to `svmm-proto` (raw bytes, session id; see architecture §22.6)
-  - [ ] Server: single-use console session tokens, authorization check, WebSocket bridge to the agent stream
-  - [ ] Agent: open console command, read the VNC endpoint from the domain XML, relay to a local unix socket / `127.0.0.1`
-  - [ ] UI: noVNC in a LiveView hook
-  - [ ] Session limits per user and host; close on disconnect
+- [ ] VNC console in the browser through a server proxy (the graphical console; RDP dropped, SPICE not offered) *(spec: `vm.md` §9.1)*. Built for **system** connections; not yet tried against a real libvirt host or a browser
+  - [x] Add a `ConsoleTunnel` stream to `svmm-proto` (raw bytes, session id; see architecture §22.6)
+  - [x] Server: single-use console session tokens (`Svmm.Console`), owner check, WebSocket bridge (`SvmmWeb.ConsoleSocket`)
+  - [x] Agent: `open_console` command, VNC endpoint from the domain XML (unix socket or loopback only), relay
+  - [x] UI: noVNC (vendored 1.5.0) in a LiveView hook; Console button on the VM page
+  - [ ] Try it with a real browser and libvirt (the byte path is tested end to end with a WebSocket client and a fake VNC server, not with noVNC)
+  - [ ] Console on *session* connections (they often use a TCP port on localhost; refused for now)
+  - [ ] Backpressure on the relay (a slow browser lets bytes queue in the process mailbox)
+  - [ ] Prompt for the VNC password without `window.prompt`
+  - [x] Session limits per user (5) and per agent (20); close on disconnect either way
 - [ ] Serial console *(spec: `vm.md` §9.2)*
 - [ ] Desktop viewer file download *(spec: `vm.md` §9.1)*
 - [ ] Log viewer: QEMU log, serial log, libvirt journal, event history *(new; spec: `vm.md` §9.8)*

@@ -29,6 +29,13 @@ defmodule Svmm.Grpc.CommandEncoder do
   def to_cloud_event(%Command{id: id, action: :resume_vm, params: %{vm_uuid: uuid}}),
     do: {:ok, Events.new_resume_vm(id, uuid)}
 
+  def to_cloud_event(%Command{
+        id: id,
+        action: :open_console,
+        params: %{vm_uuid: uuid, session_key: key}
+      }),
+      do: {:ok, Events.new_open_console(id, uuid, key)}
+
   def to_cloud_event(%Command{id: id, action: :full_refresh}),
     do: {:ok, Events.new_full_refresh(id)}
 

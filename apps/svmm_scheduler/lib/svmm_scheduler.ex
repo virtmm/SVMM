@@ -18,6 +18,7 @@ defmodule SvmmScheduler do
   """
 
   alias Svmm.Agents
+  alias Svmm.Console
   alias Svmm.Inventory
   alias SvmmScheduler.Placement
 
@@ -26,6 +27,8 @@ defmodule SvmmScheduler do
           | :ambiguous_vm
           | :host_offline
           | :agent_required
+          | :console_unsupported
+          | :too_many_sessions
           | :unknown_action
           | :invalid_params
           | :not_connected
@@ -47,6 +50,43 @@ defmodule SvmmScheduler do
     with {:ok, agent_id} <- Placement.target(action, params, pin, Inventory.list_vms()),
          {:ok, id} <- Agents.command(agent_id, action, params) do
       {:ok, %{id: id, agent_id: agent_id}}
+    end
+  end
+
+  @doc """
+  Opens a VNC console to a VM for `owner` (the user who will watch it).
+
+  Places the work like any other action (the VM's own agent, over a system
+  connection), creates the console session and sends the agent its key. Returns
+  the session `id` for the browser side to attach to (`Svmm.Console.attach_browser/3`)
+  and the command to follow: the agent answers it with an error when the VM is off
+  or has no console it may relay.
+
+  Options: `:owner` (required) and `:agent_id` (pin the connection).
+  """
+  @spec open_console(String.t(), keyword()) ::
+          {:ok, %{session_id: String.t(), command_id: String.t(), agent_id: String.t()}}
+          | {:error, reason()}
+  def open_console(vm_uuid, opts) when is_binary(vm_uuid) do
+    owner = Keyword.fetch!(opts, :owner)
+    params = %{vm_uuid: vm_uuid}
+
+    with {:ok, agent_id} <-
+           Placement.target(:open_console, params, opts[:agent_id], Inventory.list_vms()),
+         {:ok, session} <- Console.create(%{agent_id: agent_id, vm_uuid: vm_uuid, owner: owner}) do
+      case Agents.command(
+             agent_id,
+             :open_console,
+             Map.put(params, :session_key, session.agent_key)
+           ) do
+        {:ok, command_id} ->
+          {:ok, %{session_id: session.id, command_id: command_id, agent_id: agent_id}}
+
+        {:error, _reason} = error ->
+          # Nothing reached the agent: do not leave a session waiting for it.
+          Console.close(session.id)
+          error
+      end
     end
   end
 end

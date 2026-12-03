@@ -45,13 +45,13 @@ defmodule SvmmWeb.VmActionsLiveTest do
     {:ok, agent: "act-agent-#{n}", uuid: "act-vm-#{n}", host: "act-host-#{n}"}
   end
 
-  defp setup_vm(ctx, state) do
+  defp setup_vm(ctx, state, type \\ :system) do
     Ingress.handle(%Event{
       kind: :registration,
       agent_id: ctx.agent,
       received_at: DateTime.utc_now(),
       payload: %{
-        connection_type: :system,
+        connection_type: type,
         user: "",
         agent_version: "0.2.0",
         host: %{uuid: ctx.host, hostname: "kvm", os: %{}, cpu_model: "x", cpu_count: 1}
@@ -83,6 +83,8 @@ defmodule SvmmWeb.VmActionsLiveTest do
     |> Enum.map(fn button ->
       button |> LazyHTML.attribute("id") |> List.first() |> String.replace("vm-action-", "")
     end)
+    # The console is not a power action.
+    |> Enum.reject(&(&1 == "console"))
   end
 
   test "a running VM offers pause, reboot and stop, not start", %{conn: conn} = ctx do
@@ -206,6 +208,77 @@ defmodule SvmmWeb.VmActionsLiveTest do
     Svmm.Agents.Registry.touch_at(ctx.agent, %{}, long_ago)
     {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
     assert action_buttons(view) == []
+  end
+
+  describe "console" do
+    test "a running VM on a system connection has a console button", %{conn: conn} = ctx do
+      setup_vm(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+      assert has_element?(view, "#vm-action-console")
+      refute has_element?(view, "#vm-console-panel")
+    end
+
+    test "no console button for a stopped VM or a session connection", %{conn: conn} = ctx do
+      setup_vm(ctx, :shutoff)
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+      refute has_element?(view, "#vm-action-console")
+
+      other = %{ctx | agent: ctx.agent <> "-s", uuid: ctx.uuid <> "-s"}
+      setup_vm(other, :running, :session)
+      {:ok, view, _} = live(conn, ~p"/vms/#{other.agent}/#{other.uuid}")
+      refute has_element?(view, "#vm-action-console")
+    end
+
+    test "opening a console shows the panel with a session for the hook", %{conn: conn} = ctx do
+      setup_vm(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+
+      view |> element("#vm-action-console") |> render_click()
+
+      agent = ctx.agent
+      assert_receive {:sent, ^agent, %{action: :open_console, id: cid, params: params}}
+      assert %{session_key: key} = params
+
+      assert has_element?(view, "#vm-console-panel [phx-hook]")
+      assert has_element?(view, "#vm-action-console[disabled]")
+
+      # The page shows the browser's id, never the agent's key.
+      html = render(view)
+      assert html =~ ~s(data-session=")
+      refute html =~ key
+
+      :ok = Commands.complete(cid, ctx.agent, %{status: :ok})
+      assert has_element?(view, "#vm-console-panel")
+
+      view |> element("#close-console") |> render_click()
+      refute has_element?(view, "#vm-console-panel")
+    end
+
+    test "the console closes with the reason when the agent refuses", %{conn: conn} = ctx do
+      setup_vm(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+      view |> element("#vm-action-console") |> render_click()
+
+      agent = ctx.agent
+      assert_receive {:sent, ^agent, %{id: cid}}
+
+      refusal = %{status: :error, error_code: :unsupported, message: "VNC listens on 0.0.0.0"}
+      :ok = Commands.complete(cid, ctx.agent, refusal)
+
+      assert render_until(view, "#flash-error")
+      refute has_element?(view, "#vm-console-panel")
+      assert render(view) =~ "VNC listens on 0.0.0.0"
+    end
+
+    test "an unsendable console command leaves no panel", %{conn: conn} = ctx do
+      setup_vm(ctx, :running)
+      Application.put_env(:svmm, :stub_result, {:error, :not_connected})
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+
+      html = view |> element("#vm-action-console") |> render_click()
+      assert html =~ "not connected"
+      refute has_element?(view, "#vm-console-panel")
+    end
   end
 
   defp render_until(view, selector, tries \\ 20) do

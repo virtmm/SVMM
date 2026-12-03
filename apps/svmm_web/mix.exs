@@ -59,7 +59,9 @@ defmodule SvmmWeb.MixProject do
       {:svmm, in_umbrella: true},
       {:svmm_scheduler, in_umbrella: true},
       {:jason, "~> 1.2"},
-      {:bandit, "~> 1.5"}
+      {:bandit, "~> 1.5"},
+      # A real WebSocket client for the console end-to-end test.
+      {:gun, "~> 2.0", only: :test}
     ]
   end
 

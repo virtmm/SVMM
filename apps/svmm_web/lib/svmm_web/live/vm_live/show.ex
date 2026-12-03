@@ -48,6 +48,7 @@ defmodule SvmmWeb.VmLive.Show do
         {:ok,
          socket
          |> assign(agent_id: agent_id, uuid: uuid, page_title: "VM")
+         |> assign(console_session: nil, console_command: nil)
          |> stream(:commands, [])
          |> load()
          |> load_commands()}
@@ -57,15 +58,55 @@ defmodule SvmmWeb.VmLive.Show do
   @impl true
   def handle_info(:reload, socket), do: {:noreply, load(socket)}
 
-  def handle_info({:command_updated, %{agent_id: agent_id, params: params}}, socket) do
+  def handle_info({:command_updated, %{agent_id: agent_id, params: params} = record}, socket) do
     if agent_id == socket.assigns.agent_id and Map.get(params, :vm_uuid) == socket.assigns.uuid do
-      {:noreply, load_commands(socket)}
+      {:noreply, socket |> load_commands() |> console_result(record)}
     else
       {:noreply, socket}
     end
   end
 
+  # The agent refused to open the console (VM off, no VNC, ...): close the panel and say why.
+  defp console_result(socket, %{id: id, action: :open_console, status: status} = record)
+       when status in [:error, :timeout] do
+    if id == socket.assigns.console_command do
+      socket
+      |> assign(console_session: nil, console_command: nil)
+      |> put_flash(:error, "Console: " <> (failure_text(record) || "the agent did not answer."))
+    else
+      socket
+    end
+  end
+
+  defp console_result(socket, _record), do: socket
+
   @impl true
+  def handle_event("open_console", _params, socket) do
+    %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
+
+    with true <- console_available?(vm),
+         nil <- socket.assigns.console_session,
+         {:ok, %{session_id: sid, command_id: cid}} <-
+           SvmmScheduler.open_console(uuid,
+             owner: socket.assigns.current_user.username,
+             agent_id: agent_id
+           ) do
+      {:noreply, assign(socket, console_session: sid, console_command: cid)}
+    else
+      {:error, reason} -> {:noreply, put_flash(socket, :error, console_error(reason))}
+      _ -> {:noreply, put_flash(socket, :error, "The console is not available right now.")}
+    end
+  end
+
+  def handle_event("close_console", _params, socket) do
+    if sid = socket.assigns.console_session, do: Svmm.Console.close(sid)
+    {:noreply, assign(socket, console_session: nil, console_command: nil)}
+  end
+
+  # The hook reports that the noVNC connection ended (by either side).
+  def handle_event("console_ended", _params, socket),
+    do: {:noreply, assign(socket, console_session: nil, console_command: nil)}
+
   def handle_event("vm_action", %{"action" => name}, socket) do
     %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
 
@@ -80,6 +121,15 @@ defmodule SvmmWeb.VmLive.Show do
       _ -> {:noreply, put_flash(socket, :error, "That action is not available right now.")}
     end
   end
+
+  defp console_available?(vm),
+    do: vm.alive? and vm.effective_state in [:running, :blocked] and vm.connection_type == :system
+
+  defp console_error(:console_unsupported),
+    do: "Consoles need a system libvirt connection; this VM is on a user session."
+
+  defp console_error(:too_many_sessions), do: "Too many consoles are open. Close one first."
+  defp console_error(reason), do: send_error("The console", reason)
 
   defp allowed(state), do: Map.get(@allowed, state, [])
 
@@ -106,6 +156,7 @@ defmodule SvmmWeb.VmLive.Show do
     |> stream(:commands, commands, reset: true)
   end
 
+  defp action_label(%{action: :open_console}), do: "Open console"
   defp action_label(%{action: :stop_vm, params: %{force: true}}), do: "Force off"
   defp action_label(%{action: :stop_vm}), do: "Shut down"
 
@@ -187,6 +238,16 @@ defmodule SvmmWeb.VmLive.Show do
                 {label}
               </button>
             <% end %>
+            <button
+              :if={console_available?(@vm)}
+              type="button"
+              id="vm-action-console"
+              phx-click="open_console"
+              disabled={@console_session != nil or @removed?}
+              class="rounded-md border border-primary/40 px-3 py-1 text-sm text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Console
+            </button>
           </div>
           <.state_badge state={@vm.effective_state} />
         </:actions>
@@ -230,6 +291,71 @@ defmodule SvmmWeb.VmLive.Show do
       <p :if={!@vm.alive?} class="mt-3 text-sm text-base-content/60">
         The host is offline. Power state is unknown; the XML below is the last one reported.
       </p>
+
+      <section :if={@console_session} id="vm-console-panel" class="mt-6">
+        <div class="mb-2 flex items-center justify-between">
+          <h2 class="text-sm font-semibold uppercase tracking-wide text-base-content/60">
+            Console
+          </h2>
+          <button
+            type="button"
+            id="close-console"
+            phx-click="close_console"
+            class="rounded-md border border-base-300 px-2 py-1 text-sm hover:bg-base-200"
+          >
+            Close
+          </button>
+        </div>
+        <div
+          id={"vm-console-#{@console_session}"}
+          phx-hook=".Console"
+          phx-update="ignore"
+          data-session={@console_session}
+          class="overflow-hidden rounded-xl border border-base-300 bg-black"
+        >
+          <div data-screen class="h-[32rem] w-full"></div>
+        </div>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".Console">
+          import RFB from "@/vendor/novnc/lib/rfb.js"
+
+          export default {
+            mounted() {
+              const proto = window.location.protocol === "https:" ? "wss" : "ws"
+              const session = encodeURIComponent(this.el.dataset.session)
+              // Same CSRF token as LiveView: the socket only sees the login session with it.
+              const csrf = encodeURIComponent(
+                document.querySelector("meta[name='csrf-token']").getAttribute("content")
+              )
+              const url = `${proto}://${window.location.host}/console/websocket?session=${session}&_csrf_token=${csrf}`
+
+              this.rfb = new RFB(this.el.querySelector("[data-screen]"), url, {wsProtocols: ["binary"]})
+              this.rfb.scaleViewport = true
+              this.rfb.resizeSession = false
+
+              // A VNC password set in libvirt is asked for here and never stored.
+              this.rfb.addEventListener("credentialsrequired", () => {
+                const password = window.prompt("VNC password")
+                if (password === null) {
+                  this.rfb.disconnect()
+                } else {
+                  this.rfb.sendCredentials({password})
+                }
+              })
+              this.rfb.addEventListener("disconnect", () => {
+                this.rfb = null
+                this.pushEvent("console_ended", {})
+              })
+            },
+            destroyed() {
+              if (this.rfb) {
+                const rfb = this.rfb
+                this.rfb = null
+                rfb.disconnect()
+              }
+            }
+          }
+        </script>
+      </section>
 
       <section class="mt-8" aria-labelledby="commands-title">
         <h2

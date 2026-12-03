@@ -104,7 +104,8 @@ defmodule Svmm.Application do
       {Phoenix.PubSub, name: Svmm.PubSub},
       {Svmm.Agents.Registry, []},
       {Svmm.Agents.VmStates, []},
-      {Svmm.Agents.Commands, []}
+      {Svmm.Agents.Commands, []},
+      {Svmm.Console, []}
     ]
 
     base_children ++ role_children(role, config, ekv_overrides)

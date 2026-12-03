@@ -39,8 +39,10 @@ defmodule Svmm.Grpc.CommandDispatcherTest do
     CommandDispatcher.register_stream("ephemeral-agent", pid, name)
     assert CommandDispatcher.connected?("ephemeral-agent", name)
 
+    ref = Process.monitor(pid)
     send(pid, :stop)
-    # Give time for DOWN message
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    # The dispatcher's own DOWN was sent before ours; this call is handled after it.
     _ = :sys.get_state(Process.whereis(name))
 
     refute CommandDispatcher.connected?("ephemeral-agent", name)

@@ -1512,7 +1512,7 @@ expire pending entries; a rejected key cannot retry in a loop; a host that loses
 the operator decides whether it is the same host. Token enrolment stays useful afterwards for automated
 provisioning, as the same signing step authorized by a token instead of an operator click.
 
-**VNC console.** Decision: tunnel through the agent over the existing mTLS connection. No VNC port is
+**VNC console.** *Implemented for system connections (see "As built" below).* Decision: tunnel through the agent over the existing mTLS connection. No VNC port is
 exposed on the network and no libvirt `vnc_tls` certificates are needed.
 
 ```
@@ -1542,3 +1542,21 @@ Rules:
 * The serial console can use the same tunnel. Rejected: browser connecting straight to the host
   (certificates and open ports on every host), SSH tunnels or websockify per host (a second identity
   system), Guacamole (heavy for a thin relay).
+
+**VNC console: as built.**
+
+* Entry point: `SvmmScheduler.open_console/2` (placement: the VM's own agent, **system** connections
+  only, host alive). It creates a session in `Svmm.Console` and sends `open_console` with the agent's
+  `session_key`. The browser's session `id` and the agent's key are two different secrets.
+* Agent: reads the live domain XML. Only a unix socket (absolute, clean path) or a loopback address with
+  a port is relayed; a VNC server listening on any other address is refused with `UNSUPPORTED`, a VM that
+  is not running with `INVALID_STATE`. After answering the command it opens `ConsoleTunnel`, sends the key
+  as the first frame, and copies bytes both ways. It dials only the endpoint read from the VM's own XML.
+* Server: `Svmm.Grpc.ConsoleTunnel` redeems the key (single use, 30 s to be fully attached) and pairs the
+  stream with the browser's WebSocket (`SvmmWeb.ConsoleSocket`, `/console/websocket`). The socket needs
+  the login session **and** the page's `_csrf_token`, and only the session's owner may attach. Bytes sent
+  before the other side attaches are buffered (256 KiB per direction), because a VNC server speaks first.
+  Either side ending closes the other. The key is never stored in the command record or logged.
+* Limits: 5 sessions per user, 20 per agent. No console credential is persisted; a VNC password set in
+  libvirt is asked for in the browser and sent straight to the VNC server.
+* Not done: session (user-level) connections, serial console, backpressure on the relay.

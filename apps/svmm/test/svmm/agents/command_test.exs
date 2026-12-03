@@ -11,6 +11,7 @@ defmodule Svmm.Agents.CommandTest do
              :reboot_vm,
              :pause_vm,
              :resume_vm,
+             :open_console,
              :full_refresh
            ]
   end
@@ -53,6 +54,18 @@ defmodule Svmm.Agents.CommandTest do
       assert {:error, :invalid_params} = Command.build("c1", action, %{})
       assert {:error, :invalid_params} = Command.build("c1", action, %{vm_uuid: ""})
     end
+  end
+
+  test "open_console needs a vm_uuid and a session_key" do
+    assert {:ok, %{params: %{vm_uuid: "u", session_key: "k"}}} =
+             Command.build("c1", :open_console, %{vm_uuid: "u", session_key: "k", extra: 1})
+
+    assert {:error, :invalid_params} = Command.build("c1", :open_console, %{vm_uuid: "u"})
+
+    assert {:error, :invalid_params} =
+             Command.build("c1", :open_console, %{vm_uuid: "u", session_key: ""})
+
+    assert {:error, :invalid_params} = Command.build("c1", :open_console, %{session_key: "k"})
   end
 
   test "full_refresh takes no params" do

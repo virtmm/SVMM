@@ -93,7 +93,8 @@ defmodule Svmm.Agents.Commands do
       id: cmd.id,
       agent_id: agent_id,
       action: cmd.action,
-      params: cmd.params,
+      # The session key of a console is a secret: the record is readable by the UI.
+      params: Map.delete(cmd.params, :session_key),
       status: :pending,
       result: nil,
       sent_at: now,

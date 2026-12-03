@@ -22,7 +22,8 @@ defmodule SvmmSchedulerTest do
   end
 
   describe "Placement.target/4" do
-    defp vm(agent_id, uuid, alive? \\ true), do: %{agent_id: agent_id, uuid: uuid, alive?: alive?}
+    defp vm(agent_id, uuid, alive? \\ true, type \\ :system),
+      do: %{agent_id: agent_id, uuid: uuid, alive?: alive?, connection_type: type}
 
     test "a VM action runs on the agent that owns the VM" do
       vms = [vm("a1", "u1"), vm("a2", "u2")]
@@ -48,6 +49,22 @@ defmodule SvmmSchedulerTest do
 
       assert {:error, :invalid_params} = Placement.target(:start_vm, %{}, nil, [])
       assert {:error, :invalid_params} = Placement.target(:start_vm, %{vm_uuid: ""}, nil, [])
+    end
+
+    test "a console needs a system connection" do
+      assert {:ok, "a1"} =
+               Placement.target(:open_console, %{vm_uuid: "u1"}, nil, [vm("a1", "u1")])
+
+      assert {:error, :console_unsupported} =
+               Placement.target(:open_console, %{vm_uuid: "u1"}, nil, [
+                 vm("a1", "u1", true, :session)
+               ])
+
+      # Other actions work over a session connection.
+      assert {:ok, "a1"} =
+               Placement.target(:reboot_vm, %{vm_uuid: "u1"}, nil, [
+                 vm("a1", "u1", true, :session)
+               ])
     end
 
     test "agent actions need the agent named" do
@@ -134,6 +151,36 @@ defmodule SvmmSchedulerTest do
       assert_receive {:sent, ^agent, %{params: params}}
       refute Map.has_key?(params, :agent_id)
       assert %{force: false} = params
+    end
+
+    test "open_console creates a session and sends the agent only its key", ctx do
+      assert {:ok, %{session_id: sid, command_id: id, agent_id: agent}} =
+               SvmmScheduler.open_console(ctx.uuid, owner: "alice", agent_id: ctx.agent)
+
+      assert agent == ctx.agent
+      assert_receive {:sent, ^agent, %{id: ^id, action: :open_console, params: params}}
+      assert %{vm_uuid: _, session_key: key} = params
+      assert key != sid
+
+      # The key attaches the agent's side; the browser's id does not.
+      assert {:ok, ^sid} = Svmm.Console.attach_agent(key, self())
+      Svmm.Console.close(sid)
+    end
+
+    test "open_console refuses what cannot be placed and leaves no session", ctx do
+      before = Svmm.Console.count()
+      assert {:error, :vm_not_found} = SvmmScheduler.open_console("nope", owner: "alice")
+      assert Svmm.Console.count() == before
+      refute_received {:sent, _, _}
+      _ = ctx
+    end
+
+    test "open_console drops its session when the command cannot be sent", ctx do
+      Application.put_env(:svmm, :agent_transport, Svmm.Agents.Transport.Noop)
+      before = Svmm.Console.count()
+
+      assert {:error, :no_transport} = SvmmScheduler.open_console(ctx.uuid, owner: "alice")
+      assert Svmm.Console.count() == before
     end
 
     test "nothing is sent when placement refuses", ctx do
