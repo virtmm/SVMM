@@ -23,7 +23,8 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 - [x] Command protocol: `ping`, `start_vm`, `stop_vm`, `reboot_vm`, `pause_vm`, `resume_vm`, `full_refresh` with tracked results (`Svmm.Agents.command/3`)
 - [x] Start/stop buttons on the VM page, showing pending/failed results (subscribe to `Svmm.Agents.Commands.topic/0`)
-- [ ] `define_vm` / `delete_vm` commands (server dispatch + agent execution)
+- [x] `define_vm` command (raw XML, passed to libvirt untouched; server dispatch + agent execution)
+- [ ] `delete_vm` command (server dispatch + agent execution)
 - [x] Extended VM commands: `reboot_vm`, `pause_vm`, `resume_vm`
 - [ ] Force reboot, NMI, send key *(spec: `vm.md` §5.2)*
 - [ ] Rename (shut off only), autostart, description *(spec: `vm.md` §5.2, §5.7)*
@@ -33,9 +34,10 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] VM settings: memory, vCPU and topology, CPU mode/model, firmware, TPM, watchdog, vsock, boot order *(spec: `vm.md` §6)*
 - [ ] "Changes pending" indicator with shutdown-and-restart action *(spec: `vm.md` §6.8)*
 - [ ] Snapshots: list, create (internal/external), revert, delete *(spec: `vm.md` §8)*
-- [ ] Create VM from ISO, URL, PXE, disk image, cloud image *(spec: `vm.md` §10)*
+- [x] Create VM from options (x86_64 and aarch64 hosts): ISO path on the host, PXE, existing disk image or none; new qcow2/raw disk made through the libvirt storage API; scheduler picks the host; UI at `/vms/new` with Options and XML tabs. not tried against a real libvirt yet *(spec: `vm.md` §10)*
+- [ ] Create VM from a URL (download), cloud image, disk size and format choices beyond qcow2/raw
 - [ ] Cloud-init install (agent builds the seed), OS auto-detect from osinfo-db XML; unattended OS install is a later decision *(spec: `vm.md` §10.3, §10.6)*
-- [ ] Agent builds domain XML itself with `libvirtxml`; no `virt-install`, `virt-clone` or `virt-xml`, no Python on hosts *(decided)*
+- [x] Agent builds domain XML itself with `libvirtxml` (`internal/domainxml`); no `virt-install`, `virt-clone` or `virt-xml`, no Python on hosts *(decided)*
 - [ ] Replace SPICE with VNC *(spec: `vm.md` §6.10)*
 
 ## 3. Inventory & Resource Visibility
@@ -74,7 +76,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [ ] Backpressure on the relay (a slow browser lets bytes queue in the process mailbox)
   - [ ] Prompt for the VNC password without `window.prompt`
   - [x] Session limits per user (5) and per agent (20); close on disconnect either way
-- [ ] Serial console *(spec: `vm.md` §9.2)*
+- [x] Serial console (xterm.js, vendored; any connection type; the VM needs a `<console type="pty">`, adding one is not done yet) *(spec: `vm.md` §9.2)*
 - [ ] Desktop viewer file download *(spec: `vm.md` §9.1)*
 - [ ] Log viewer: QEMU log, serial log, libvirt journal, event history *(new; spec: `vm.md` §9.8)*
 

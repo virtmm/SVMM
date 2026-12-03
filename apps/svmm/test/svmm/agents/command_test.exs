@@ -12,6 +12,8 @@ defmodule Svmm.Agents.CommandTest do
              :pause_vm,
              :resume_vm,
              :open_console,
+             :define_vm,
+             :create_vm,
              :full_refresh
            ]
   end
@@ -68,6 +70,17 @@ defmodule Svmm.Agents.CommandTest do
     assert {:error, :invalid_params} = Command.build("c1", :open_console, %{session_key: "k"})
   end
 
+  test "open_console takes a kind, vnc by default" do
+    assert {:ok, %{params: %{kind: :vnc}}} =
+             Command.build("c1", :open_console, %{vm_uuid: "u", session_key: "k"})
+
+    assert {:ok, %{params: %{kind: :serial}}} =
+             Command.build("c1", :open_console, %{vm_uuid: "u", session_key: "k", kind: :serial})
+
+    assert {:error, :invalid_params} =
+             Command.build("c1", :open_console, %{vm_uuid: "u", session_key: "k", kind: :rdp})
+  end
+
   test "full_refresh takes no params" do
     assert {:ok, %{params: %{}}} = Command.build("c1", :full_refresh, %{anything: 1})
   end
@@ -77,5 +90,42 @@ defmodule Svmm.Agents.CommandTest do
     assert {:error, :unknown_action} = Command.build("c1", "start_vm", %{})
     assert {:error, :invalid_params} = Command.build("c1", :ping, "not a map")
     assert {:error, :invalid_params} = Command.build(nil, :ping, %{})
+  end
+
+  describe "define_vm and create_vm" do
+    test "define_vm needs xml within the limit" do
+      assert {:ok, %{params: %{xml: "<domain/>", start: false}}} =
+               Command.build("c", :define_vm, %{xml: "<domain/>"})
+
+      assert {:ok, %{params: %{start: true}}} =
+               Command.build("c", :define_vm, %{xml: "<domain/>", start: true})
+
+      for bad <- [
+            %{},
+            %{xml: ""},
+            %{xml: "  "},
+            %{xml: 1},
+            %{xml: String.duplicate("a", 1_048_577)},
+            %{xml: "<d/>", start: 1}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :define_vm, bad)
+      end
+    end
+
+    test "create_vm needs a valid normalized spec" do
+      {:ok, spec} =
+        Svmm.Agents.VmSpec.normalize(%{name: "a", memory_bytes: 1_073_741_824, vcpus: 1})
+
+      assert {:ok, %{params: %{spec: ^spec, start: false}}} =
+               Command.build("c", :create_vm, %{spec: spec})
+
+      assert {:error, :invalid_params} =
+               Command.build("c", :create_vm, %{spec: %{spec | vcpus: 0}})
+
+      assert {:error, :invalid_params} = Command.build("c", :create_vm, %{})
+
+      assert {:error, :invalid_params} =
+               Command.build("c", :create_vm, %{spec: spec, start: "yes"})
+    end
   end
 end

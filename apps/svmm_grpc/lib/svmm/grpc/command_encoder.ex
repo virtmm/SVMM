@@ -7,6 +7,7 @@ defmodule Svmm.Grpc.CommandEncoder do
   """
 
   alias Io.Cloudevents.V1.CloudEvent
+  alias Svmm.Agent.V1.VmSpec
   alias Svmm.Agents.Command
   alias SvmmProto.Events
 
@@ -32,12 +33,51 @@ defmodule Svmm.Grpc.CommandEncoder do
   def to_cloud_event(%Command{
         id: id,
         action: :open_console,
-        params: %{vm_uuid: uuid, session_key: key}
+        params: %{vm_uuid: uuid, session_key: key} = params
       }),
-      do: {:ok, Events.new_open_console(id, uuid, key)}
+      do: {:ok, Events.new_open_console(id, uuid, key, Map.get(params, :kind, :vnc))}
+
+  def to_cloud_event(%Command{id: id, action: :define_vm, params: %{xml: xml} = params}),
+    do: {:ok, Events.new_define_vm(id, xml, Map.get(params, :start, false))}
+
+  def to_cloud_event(%Command{id: id, action: :create_vm, params: %{spec: spec} = params}),
+    do: {:ok, Events.new_create_vm(id, to_proto_spec(spec), Map.get(params, :start, false))}
 
   def to_cloud_event(%Command{id: id, action: :full_refresh}),
     do: {:ok, Events.new_full_refresh(id)}
 
   def to_cloud_event(%Command{}), do: {:error, :unsupported_action}
+
+  # A normalized `Svmm.Agents.VmSpec` map to the wire message.
+  defp to_proto_spec(spec) do
+    %VmSpec{
+      name: spec.name,
+      memory_bytes: spec.memory_bytes,
+      vcpus: spec.vcpus,
+      os_variant: spec.os_variant,
+      firmware: firmware(spec.firmware),
+      disk: %VmSpec.Disk{
+        kind: disk_kind(spec.disk.kind),
+        size_bytes: spec.disk.size_bytes,
+        pool: spec.disk.pool,
+        path: spec.disk.path
+      },
+      source: %VmSpec.InstallSource{kind: source_kind(spec.source.kind), path: spec.source.path},
+      network: spec.network,
+      vnc: spec.vnc,
+      serial: spec.serial
+    }
+  end
+
+  defp firmware(:uefi), do: :FIRMWARE_UEFI
+  defp firmware(_bios), do: :FIRMWARE_BIOS
+
+  defp disk_kind(:new_qcow2), do: :KIND_NEW_QCOW2
+  defp disk_kind(:new_raw), do: :KIND_NEW_RAW
+  defp disk_kind(:existing), do: :KIND_EXISTING
+  defp disk_kind(:none), do: :KIND_NONE
+
+  defp source_kind(:iso), do: :KIND_ISO
+  defp source_kind(:pxe), do: :KIND_PXE
+  defp source_kind(:none), do: :KIND_NONE
 end

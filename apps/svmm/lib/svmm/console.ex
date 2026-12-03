@@ -38,8 +38,13 @@ defmodule Svmm.Console do
   def start_link(opts \\ []),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, @name))
 
-  @doc "Creates a session for `vm_uuid` on `agent_id`, owned by `owner`."
-  @spec create(%{agent_id: String.t(), vm_uuid: String.t(), owner: term()}) ::
+  @doc "Creates a `:vnc` (default) or `:serial` session for `vm_uuid` on `agent_id`, owned by `owner`."
+  @spec create(%{
+          required(:agent_id) => String.t(),
+          required(:vm_uuid) => String.t(),
+          required(:owner) => term(),
+          optional(:kind) => :vnc | :serial
+        }) ::
           {:ok, session()} | {:error, :too_many_sessions}
   def create(%{agent_id: _, vm_uuid: _, owner: _} = attrs),
     do: GenServer.call(@name, {:create, attrs})
@@ -51,7 +56,7 @@ defmodule Svmm.Console do
 
   @doc "The browser's side attaches; only the session's owner may."
   @spec attach_browser(String.t(), term(), pid()) ::
-          {:ok, %{agent_id: String.t(), vm_uuid: String.t()}}
+          {:ok, %{agent_id: String.t(), vm_uuid: String.t(), kind: :vnc | :serial}}
           | {:error, :unknown_session | :forbidden}
   def attach_browser(id, owner, pid) when is_binary(id) and is_pid(pid),
     do: GenServer.call(@name, {:attach_browser, id, owner, pid})
@@ -116,6 +121,7 @@ defmodule Svmm.Console do
         agent_key: agent_key,
         agent_id: attrs.agent_id,
         vm_uuid: attrs.vm_uuid,
+        kind: Map.get(attrs, :kind, :vnc),
         owner: attrs.owner,
         created_at: DateTime.utc_now(),
         browser: nil,
@@ -148,7 +154,7 @@ defmodule Svmm.Console do
   def handle_call({:attach_browser, id, owner, pid}, _from, state) do
     case Map.get(state.sessions, id) do
       %{browser: nil, owner: ^owner} = session ->
-        reply = {:ok, %{agent_id: session.agent_id, vm_uuid: session.vm_uuid}}
+        reply = {:ok, %{agent_id: session.agent_id, vm_uuid: session.vm_uuid, kind: session.kind}}
         {:reply, reply, attach(state, session, :browser, pid)}
 
       %{browser: nil} ->

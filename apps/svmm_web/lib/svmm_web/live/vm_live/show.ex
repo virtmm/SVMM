@@ -48,7 +48,7 @@ defmodule SvmmWeb.VmLive.Show do
         {:ok,
          socket
          |> assign(agent_id: agent_id, uuid: uuid, page_title: "VM")
-         |> assign(console_session: nil, console_command: nil)
+         |> assign(console_session: nil, console_command: nil, console_kind: :vnc)
          |> stream(:commands, [])
          |> load()
          |> load_commands()}
@@ -81,17 +81,19 @@ defmodule SvmmWeb.VmLive.Show do
   defp console_result(socket, _record), do: socket
 
   @impl true
-  def handle_event("open_console", _params, socket) do
+  def handle_event("open_console", params, socket) do
     %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
+    kind = if params["kind"] == "serial", do: :serial, else: :vnc
 
-    with true <- console_available?(vm),
+    with true <- console_available?(vm, kind),
          nil <- socket.assigns.console_session,
          {:ok, %{session_id: sid, command_id: cid}} <-
            SvmmScheduler.open_console(uuid,
              owner: socket.assigns.current_user.username,
+             kind: kind,
              agent_id: agent_id
            ) do
-      {:noreply, assign(socket, console_session: sid, console_command: cid)}
+      {:noreply, assign(socket, console_session: sid, console_command: cid, console_kind: kind)}
     else
       {:error, reason} -> {:noreply, put_flash(socket, :error, console_error(reason))}
       _ -> {:noreply, put_flash(socket, :error, "The console is not available right now.")}
@@ -122,8 +124,12 @@ defmodule SvmmWeb.VmLive.Show do
     end
   end
 
-  defp console_available?(vm),
-    do: vm.alive? and vm.effective_state in [:running, :blocked] and vm.connection_type == :system
+  # VNC needs a system connection (see SvmmScheduler.Placement); serial works on any.
+  defp console_available?(vm, :vnc),
+    do: console_available?(vm, :serial) and vm.connection_type == :system
+
+  defp console_available?(vm, :serial),
+    do: vm.alive? and vm.effective_state in [:running, :blocked]
 
   defp console_error(:console_unsupported),
     do: "Consoles need a system libvirt connection; this VM is on a user session."
@@ -239,14 +245,26 @@ defmodule SvmmWeb.VmLive.Show do
               </button>
             <% end %>
             <button
-              :if={console_available?(@vm)}
+              :if={console_available?(@vm, :vnc)}
               type="button"
               id="vm-action-console"
               phx-click="open_console"
+              phx-value-kind="vnc"
               disabled={@console_session != nil or @removed?}
               class="rounded-md border border-primary/40 px-3 py-1 text-sm text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Console
+            </button>
+            <button
+              :if={console_available?(@vm, :serial)}
+              type="button"
+              id="vm-action-serial"
+              phx-click="open_console"
+              phx-value-kind="serial"
+              disabled={@console_session != nil or @removed?}
+              class="rounded-md border border-primary/40 px-3 py-1 text-sm text-primary transition-colors hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Serial
             </button>
           </div>
           <.state_badge state={@vm.effective_state} />
@@ -294,8 +312,11 @@ defmodule SvmmWeb.VmLive.Show do
 
       <section :if={@console_session} id="vm-console-panel" class="mt-6">
         <div class="mb-2 flex items-center justify-between">
-          <h2 class="text-sm font-semibold uppercase tracking-wide text-base-content/60">
-            Console
+          <h2
+            id="console-title"
+            class="text-sm font-semibold uppercase tracking-wide text-base-content/60"
+          >
+            {if @console_kind == :serial, do: "Serial console", else: "Console"}
           </h2>
           <button
             type="button"
@@ -308,7 +329,7 @@ defmodule SvmmWeb.VmLive.Show do
         </div>
         <div
           id={"vm-console-#{@console_session}"}
-          phx-hook=".Console"
+          phx-hook={if @console_kind == :serial, do: ".Serial", else: ".Console"}
           phx-update="ignore"
           data-session={@console_session}
           class="overflow-hidden rounded-xl border border-base-300 bg-black"
@@ -352,6 +373,48 @@ defmodule SvmmWeb.VmLive.Show do
                 this.rfb = null
                 rfb.disconnect()
               }
+            }
+          }
+        </script>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".Serial">
+          import {Terminal} from "@/vendor/xterm/xterm.mjs"
+          import {FitAddon} from "@/vendor/xterm/addon-fit.mjs"
+
+          export default {
+            mounted() {
+              const proto = window.location.protocol === "https:" ? "wss" : "ws"
+              const session = encodeURIComponent(this.el.dataset.session)
+              // Same CSRF token as LiveView: the socket only sees the login session with it.
+              const csrf = encodeURIComponent(
+                document.querySelector("meta[name='csrf-token']").getAttribute("content")
+              )
+              const url = `${proto}://${window.location.host}/console/websocket?session=${session}&_csrf_token=${csrf}`
+
+              this.term = new Terminal({cursorBlink: true, convertEol: false, fontSize: 14})
+              this.fit = new FitAddon()
+              this.term.loadAddon(this.fit)
+              this.term.open(this.el.querySelector("[data-screen]"))
+              this.fit.fit()
+              this.onResize = () => this.fit.fit()
+              window.addEventListener("resize", this.onResize)
+
+              const encoder = new TextEncoder()
+              this.ws = new WebSocket(url, ["binary"])
+              this.ws.binaryType = "arraybuffer"
+              this.ws.onmessage = event => this.term.write(new Uint8Array(event.data))
+              this.ws.onclose = () => this.pushEvent("console_ended", {})
+              this.term.onData(data => {
+                if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(encoder.encode(data))
+              })
+              this.term.focus()
+            },
+            destroyed() {
+              window.removeEventListener("resize", this.onResize)
+              if (this.ws) {
+                this.ws.onclose = null
+                this.ws.close()
+              }
+              if (this.term) this.term.dispose()
             }
           }
         </script>

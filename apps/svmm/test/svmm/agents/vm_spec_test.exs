@@ -1,0 +1,92 @@
+defmodule Svmm.Agents.VmSpecTest do
+  use ExUnit.Case, async: true
+
+  alias Svmm.Agents.VmSpec
+
+  @gib 1_073_741_824
+
+  defp params(overrides \\ %{}),
+    do: Map.merge(%{name: "web-1", memory_bytes: @gib, vcpus: 2}, overrides)
+
+  test "applies defaults: new qcow2 disk of 10 GiB, BIOS, no source, consoles on" do
+    assert {:ok, spec} = VmSpec.normalize(params())
+
+    assert spec == %{
+             name: "web-1",
+             memory_bytes: @gib,
+             vcpus: 2,
+             os_variant: "",
+             firmware: :bios,
+             disk: %{kind: :new_qcow2, size_bytes: VmSpec.default_disk_size(), pool: "", path: ""},
+             source: %{kind: :none, path: ""},
+             network: "",
+             vnc: true,
+             serial: true
+           }
+  end
+
+  test "reads form strings" do
+    assert {:ok, spec} =
+             VmSpec.normalize(%{
+               "name" => " db ",
+               "memory_bytes" => "2147483648",
+               "vcpus" => "4",
+               "firmware" => "uefi",
+               "disk_kind" => "existing",
+               "disk_path" => "/images/db.img",
+               "source_kind" => "iso",
+               "source_path" => "/isos/a.iso",
+               "vnc" => "false",
+               "serial" => "on",
+               "ignored" => "x"
+             })
+
+    assert %{name: "db", vcpus: 4, firmware: :uefi, vnc: false, serial: true} = spec
+    assert spec.disk == %{kind: :existing, size_bytes: 0, pool: "", path: "/images/db.img"}
+    assert spec.source == %{kind: :iso, path: "/isos/a.iso"}
+    assert VmSpec.valid?(spec)
+  end
+
+  test "reports a message per bad field" do
+    assert {:error, errors} =
+             VmSpec.normalize(%{
+               name: "bad name",
+               memory_bytes: 1,
+               vcpus: 0,
+               os_variant: "no good!",
+               network: "a b",
+               pool: "x/y",
+               source_kind: "iso",
+               source_path: "relative.iso"
+             })
+
+    for field <- [:name, :memory_bytes, :vcpus, :os_variant, :network, :pool, :source_path] do
+      assert is_binary(errors[field]), "#{field} should have an error: #{inspect(errors)}"
+    end
+  end
+
+  test "an existing disk needs an absolute path without .." do
+    for path <- ["", "rel.img", "/a/../b.img"] do
+      assert {:error, %{disk_path: _}} =
+               VmSpec.normalize(params(%{disk_kind: :existing, disk_path: path}))
+    end
+  end
+
+  test "something must boot" do
+    assert {:error, %{base: _}} = VmSpec.normalize(params(%{disk_kind: :none}))
+    assert {:ok, _} = VmSpec.normalize(params(%{disk_kind: :none, source_kind: :pxe}))
+
+    assert {:ok, _} =
+             VmSpec.normalize(
+               params(%{disk_kind: :none, source_kind: :iso, source_path: "/a.iso"})
+             )
+  end
+
+  test "valid?/1 refuses anything that is not a good spec" do
+    refute VmSpec.valid?(nil)
+    refute VmSpec.valid?(%{})
+    {:ok, spec} = VmSpec.normalize(params())
+    assert VmSpec.valid?(spec)
+    refute VmSpec.valid?(%{spec | name: ""})
+  end
+end

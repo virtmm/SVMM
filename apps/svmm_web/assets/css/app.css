@@ -3,6 +3,7 @@
 
 @import "tailwindcss" source(none);
 @import "phoenix-colocated/svmm_web/colocated.css";
+@import "../vendor/xterm/xterm.css";
 @source "../css";
 @source "../js";
 @source "../../lib/svmm_web";

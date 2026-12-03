@@ -44,6 +44,11 @@ defmodule Svmm.Grpc.CommandEncoderTest do
              Events.parse_open_console(ev)
   end
 
+  test "open_console asks for the serial console when told to" do
+    assert {:ok, ev} = encode(:open_console, %{vm_uuid: "u", session_key: "s", kind: :serial})
+    assert {:ok, %{kind: :KIND_SERIAL, vm_uuid: "u"}} = Events.parse_open_console(ev)
+  end
+
   test "full_refresh" do
     assert {:ok, ev} = encode(:full_refresh, %{})
     assert {:ok, _} = Events.parse_full_refresh(ev)
@@ -52,5 +57,32 @@ defmodule Svmm.Grpc.CommandEncoderTest do
   test "unsupported actions and malformed params" do
     assert {:error, :unsupported_action} = encode(:reboot, %{})
     assert {:error, :unsupported_action} = encode(:start_vm, %{})
+  end
+
+  test "define_vm and create_vm" do
+    assert {:ok, ev} = encode(:define_vm, %{xml: "<domain/>", start: true})
+    assert {:ok, %{xml: "<domain/>", start: true}} = Events.parse_define_vm(ev)
+
+    {:ok, spec} =
+      Svmm.Agents.VmSpec.normalize(%{
+        name: "web",
+        memory_bytes: 1_073_741_824,
+        vcpus: 2,
+        firmware: :uefi,
+        source_kind: :iso,
+        source_path: "/a.iso",
+        network: "br0"
+      })
+
+    assert {:ok, ev} = encode(:create_vm, %{spec: spec, start: false})
+    assert {:ok, %{start: false, spec: wire}} = Events.parse_create_vm(ev)
+    assert wire.name == "web" and wire.vcpus == 2 and wire.network == "br0"
+    assert wire.firmware == :FIRMWARE_UEFI
+
+    assert wire.disk.kind == :KIND_NEW_QCOW2 and
+             wire.disk.size_bytes == Svmm.Agents.VmSpec.default_disk_size()
+
+    assert wire.source.kind == :KIND_ISO and wire.source.path == "/a.iso"
+    assert wire.vnc and wire.serial
   end
 end

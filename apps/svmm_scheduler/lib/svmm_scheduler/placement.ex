@@ -4,13 +4,14 @@ defmodule SvmmScheduler.Placement do
 
     * VM actions (`:start_vm`, `:stop_vm`, `:reboot_vm`, `:pause_vm`, `:resume_vm`)
       run on the agent that owns the VM. The VM must be known, and its host alive.
-    * `:open_console` runs on the agent that owns the VM too, but only over a **system**
-      connection: a user-level (session) libvirt does not offer consoles.
+    * `:open_console` runs on the agent that owns the VM too. A VNC console needs a **system**
+      connection (a user-level libvirt does not offer one we can relay); a serial console
+      works on either, since it goes through libvirt and not a local socket.
     * `:ping` and `:full_refresh` are about one agent, so the caller must name it
       (`agent_id`).
 
-  Anything else is refused here. Creating a VM will be added as a clause that picks
-  a host among the live ones.
+  Creating a VM has no owner yet: `choose_host/4` picks the host among the live ones.
+  Anything else is refused by `target/4`.
   """
 
   @vm_actions [:start_vm, :stop_vm, :reboot_vm, :pause_vm, :resume_vm, :open_console]
@@ -35,8 +36,11 @@ defmodule SvmmScheduler.Placement do
           | {:error, :unknown_action | :invalid_params}
   def target(action, params, pin, vms) when action in @vm_actions do
     case Map.get(params, :vm_uuid) do
-      uuid when is_binary(uuid) and uuid != "" -> owner(vms, uuid, pin, action)
-      _ -> {:error, :invalid_params}
+      uuid when is_binary(uuid) and uuid != "" ->
+        owner(vms, uuid, pin, action, Map.get(params, :kind, :vnc))
+
+      _ ->
+        {:error, :invalid_params}
     end
   end
 
@@ -46,7 +50,95 @@ defmodule SvmmScheduler.Placement do
 
   def target(_action, _params, _pin, _vms), do: {:error, :unknown_action}
 
-  defp owner(vms, uuid, pin, action) do
+  @doc """
+  Chooses the host and the agent connection that will create a VM needing
+  `memory_bytes` (0 when unknown, as for raw XML). `hosts` is
+  `Svmm.Inventory.list_hosts/0` and `vms` is `Svmm.Inventory.list_vms/0`.
+
+  Options:
+
+    * `:host_uuid` - the operator picked this host. It must be known and alive; its memory
+      is not checked, since the operator may overcommit on purpose.
+    * `:cluster_id` - only consider the hosts of this cluster.
+
+  Without `:host_uuid` the scheduler considers the live hosts whose libvirt works and
+  that can run x86_64 or aarch64 guests (the architectures the agent builds, always for the host's own), and keeps those
+  with room: host memory minus the memory of **all** VMs defined on it, running or
+  not, since a stopped VM will want its memory again. It prefers hosts with hardware
+  virtualization, then the one with the most free memory.
+
+  The connection used is the live one with libvirt working, a system connection
+  first.
+  """
+  @spec choose_host(non_neg_integer(), [map()], [map()], keyword()) ::
+          {:ok, %{host_uuid: String.t(), agent_id: String.t()}}
+          | {:error, :host_not_found | :host_offline | :no_host_available | :insufficient_memory}
+  def choose_host(memory_bytes, hosts, vms, opts \\ []) do
+    case Keyword.get(opts, :host_uuid) do
+      uuid when is_binary(uuid) and uuid != "" -> explicit_host(uuid, hosts)
+      _ -> automatic_host(memory_bytes, hosts, vms, Keyword.get(opts, :cluster_id))
+    end
+  end
+
+  defp explicit_host(uuid, hosts) do
+    with %{} = host <- Enum.find(hosts, &(&1.uuid == uuid)) || {:error, :host_not_found},
+         %{agent_id: agent_id} <- usable_connection(host) || {:error, :host_offline} do
+      {:ok, %{host_uuid: uuid, agent_id: agent_id}}
+    end
+  end
+
+  defp automatic_host(memory_bytes, hosts, vms, cluster_id) do
+    used =
+      Enum.reduce(
+        vms,
+        %{},
+        &Map.update(&2, &1.host_uuid, &1.memory_bytes, fn n -> n + &1.memory_bytes end)
+      )
+
+    candidates =
+      for host <- hosts,
+          cluster_id == nil or host.cluster_id == cluster_id,
+          conn = usable_connection(host),
+          conn != nil,
+          buildable?(host) do
+        %{host: host, conn: conn, free: free_memory(host, used)}
+      end
+
+    fitting = Enum.filter(candidates, &(memory_bytes == 0 or &1.free >= memory_bytes))
+
+    case {candidates, fitting} do
+      {[], _} ->
+        {:error, :no_host_available}
+
+      {_, []} ->
+        {:error, :insufficient_memory}
+
+      {_, fitting} ->
+        best = Enum.max_by(fitting, &{kvm?(&1.host), &1.free, &1.host.uuid})
+        {:ok, %{host_uuid: best.host.uuid, agent_id: best.conn.agent_id}}
+    end
+  end
+
+  defp usable_connection(host) do
+    host.connections
+    |> Enum.filter(&(&1.alive? and &1.libvirt_status == :ok))
+    |> Enum.sort_by(&{&1.connection_type != :system, &1.agent_id})
+    |> List.first()
+  end
+
+  defp free_memory(%{memory_bytes: total, uuid: uuid}, used),
+    do: max(total - Map.get(used, uuid, 0), 0)
+
+  # An agent that has not reported its capabilities (older) is given the benefit of the doubt.
+  defp buildable?(%{capabilities: %{guest_architectures: [_ | _] = archs}}),
+    do: Enum.any?(archs, &(&1 in ["x86_64", "aarch64"]))
+
+  defp buildable?(_host), do: true
+
+  defp kvm?(%{capabilities: %{hardware_virtualization: true}}), do: true
+  defp kvm?(_host), do: false
+
+  defp owner(vms, uuid, pin, action, kind) do
     candidates =
       Enum.filter(vms, fn vm -> vm.uuid == uuid and (pin == nil or vm.agent_id == pin) end)
 
@@ -54,7 +146,8 @@ defmodule SvmmScheduler.Placement do
       [] ->
         {:error, :vm_not_found}
 
-      [%{alive?: true, connection_type: type}] when action == :open_console and type != :system ->
+      [%{alive?: true, connection_type: type}]
+      when action == :open_console and type != :system and kind != :serial ->
         {:error, :console_unsupported}
 
       [%{alive?: true, agent_id: agent_id}] ->

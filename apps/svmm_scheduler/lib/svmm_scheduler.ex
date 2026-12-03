@@ -7,10 +7,9 @@ defmodule SvmmScheduler do
   that with `SvmmScheduler.Placement`, checks that the target can take the work,
   and only then hands the command to the agent layer (`Svmm.Agents.command/3`).
 
-  Today every action targets a VM or agent that already exists, so placement is
-  "the agent that owns it". Creating a VM will have no owner yet: that is where the
-  scheduler will choose a host (capacity, cluster, capabilities), without any caller
-  changing. For that reason nothing outside this app should call
+  Actions on an existing VM or agent are placed on the agent that owns it. Creating a
+  VM (`create_vm/2`) has no owner yet, so the scheduler chooses a host (capacity, cluster,
+  capabilities). For that reason nothing outside this app should call
   `Svmm.Agents.command/3` directly.
 
   The result is not awaited. Follow it with `Svmm.Agents.command_status/1` or on
@@ -28,6 +27,9 @@ defmodule SvmmScheduler do
           | :host_offline
           | :agent_required
           | :console_unsupported
+          | :host_not_found
+          | :no_host_available
+          | :insufficient_memory
           | :too_many_sessions
           | :unknown_action
           | :invalid_params
@@ -54,6 +56,41 @@ defmodule SvmmScheduler do
   end
 
   @doc """
+  Creates a VM, choosing the host. `source` is `{:xml, xml}` (define from raw libvirt
+  XML) or `{:spec, spec}` (a normalized `Svmm.Agents.VmSpec` the agent builds the XML
+  from).
+
+  Options: `:host_uuid` (the operator's choice; otherwise the scheduler picks, see
+  `SvmmScheduler.Placement.choose_host/4`), `:cluster_id` (restrict automatic choice)
+  and `:start` (start the VM once defined, default `false`).
+
+  Returns the command to follow and where it went. When the command succeeds its
+  result data carries `vm_uuid` and `name`; a failure to *start* still reports them,
+  because the VM exists by then.
+  """
+  @spec create_vm({:xml, String.t()} | {:spec, map()}, keyword()) ::
+          {:ok, %{id: String.t(), agent_id: String.t(), host_uuid: String.t()}}
+          | {:error, reason()}
+  def create_vm(source, opts \\ []) do
+    start = Keyword.get(opts, :start, false)
+
+    {action, params, memory} =
+      case source do
+        {:xml, xml} ->
+          {:define_vm, %{xml: xml, start: start}, 0}
+
+        {:spec, spec} ->
+          {:create_vm, %{spec: spec, start: start}, Map.get(spec, :memory_bytes, 0)}
+      end
+
+    with {:ok, %{agent_id: agent_id, host_uuid: host_uuid}} <-
+           Placement.choose_host(memory, Inventory.list_hosts(), Inventory.list_vms(), opts),
+         {:ok, id} <- Agents.command(agent_id, action, params) do
+      {:ok, %{id: id, agent_id: agent_id, host_uuid: host_uuid}}
+    end
+  end
+
+  @doc """
   Opens a VNC console to a VM for `owner` (the user who will watch it).
 
   Places the work like any other action (the VM's own agent, over a system
@@ -62,18 +99,25 @@ defmodule SvmmScheduler do
   and the command to follow: the agent answers it with an error when the VM is off
   or has no console it may relay.
 
-  Options: `:owner` (required) and `:agent_id` (pin the connection).
+  Options: `:owner` (required), `:kind` (`:vnc`, the default, or `:serial`) and `:agent_id`
+  (pin the connection).
   """
   @spec open_console(String.t(), keyword()) ::
           {:ok, %{session_id: String.t(), command_id: String.t(), agent_id: String.t()}}
           | {:error, reason()}
   def open_console(vm_uuid, opts) when is_binary(vm_uuid) do
     owner = Keyword.fetch!(opts, :owner)
-    params = %{vm_uuid: vm_uuid}
+    params = %{vm_uuid: vm_uuid, kind: Keyword.get(opts, :kind, :vnc)}
 
     with {:ok, agent_id} <-
            Placement.target(:open_console, params, opts[:agent_id], Inventory.list_vms()),
-         {:ok, session} <- Console.create(%{agent_id: agent_id, vm_uuid: vm_uuid, owner: owner}) do
+         {:ok, session} <-
+           Console.create(%{
+             agent_id: agent_id,
+             vm_uuid: vm_uuid,
+             owner: owner,
+             kind: params.kind
+           }) do
       case Agents.command(
              agent_id,
              :open_console,

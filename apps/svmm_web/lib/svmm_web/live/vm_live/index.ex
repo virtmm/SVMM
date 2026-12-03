@@ -110,7 +110,17 @@ defmodule SvmmWeb.VmLive.Index do
       <.page_header
         title="VMs"
         subtitle={"#{@shown} of #{@total} VMs. State is unknown while the host is offline."}
-      />
+      >
+        <:actions>
+          <.link
+            navigate={~p"/vms/new"}
+            id="create-vm-link"
+            class="rounded-md border border-primary px-3 py-1.5 text-sm text-primary hover:bg-primary/10"
+          >
+            Create VM
+          </.link>
+        </:actions>
+      </.page_header>
 
       <div id="vm-state-counts" class="mb-4 flex flex-wrap gap-2">
         <span

@@ -67,6 +67,16 @@ defmodule SvmmSchedulerTest do
                ])
     end
 
+    test "a serial console works over a session connection, a VNC one does not" do
+      session_vm = [vm("a1", "u1", true, :session)]
+
+      assert {:ok, "a1"} =
+               Placement.target(:open_console, %{vm_uuid: "u1", kind: :serial}, nil, session_vm)
+
+      assert {:error, :console_unsupported} =
+               Placement.target(:open_console, %{vm_uuid: "u1", kind: :vnc}, nil, session_vm)
+    end
+
     test "agent actions need the agent named" do
       assert {:ok, "a1"} = Placement.target(:ping, %{}, "a1", [])
       assert {:ok, "a1"} = Placement.target(:full_refresh, %{}, "a1", [])
@@ -87,7 +97,8 @@ defmodule SvmmSchedulerTest do
       n = System.unique_integer([:positive])
       agent = "sched-agent-#{n}"
       uuid = "sched-vm-#{n}"
-      register(agent, "sched-host-#{n}")
+      host = "sched-host-#{n}"
+      register(agent, host)
       add_vm(agent, uuid)
 
       on_exit(fn ->
@@ -101,7 +112,7 @@ defmodule SvmmSchedulerTest do
         Svmm.Topology.delete_vm(agent, uuid)
       end)
 
-      {:ok, agent: agent, uuid: uuid}
+      {:ok, agent: agent, uuid: uuid, host: host}
     end
 
     defp register(agent, host) do
@@ -135,6 +146,30 @@ defmodule SvmmSchedulerTest do
       })
     end
 
+    test "create_vm places the VM on a host and sends the agent the command", ctx do
+      {:ok, spec} =
+        Svmm.Agents.VmSpec.normalize(%{name: "new-vm", memory_bytes: 1_073_741_824, vcpus: 1})
+
+      assert {:ok, %{id: id, agent_id: agent, host_uuid: host}} =
+               SvmmScheduler.create_vm({:spec, spec}, host_uuid: ctx.host)
+
+      assert agent == ctx.agent and host == ctx.host
+
+      assert_receive {:sent, ^agent,
+                      %{id: ^id, action: :create_vm, params: %{spec: ^spec, start: false}}}
+
+      assert {:ok, %{agent_id: ^agent}} =
+               SvmmScheduler.create_vm({:xml, "<domain/>"}, host_uuid: ctx.host, start: true)
+
+      assert_receive {:sent, ^agent,
+                      %{action: :define_vm, params: %{xml: "<domain/>", start: true}}}
+
+      assert {:error, :host_not_found} =
+               SvmmScheduler.create_vm({:xml, "<domain/>"}, host_uuid: "nope")
+
+      assert {:error, :invalid_params} = SvmmScheduler.create_vm({:xml, ""}, host_uuid: ctx.host)
+    end
+
     test "chooses the owning agent and dispatches the command", ctx do
       assert {:ok, %{id: id, agent_id: agent}} =
                SvmmScheduler.submit(:reboot_vm, %{vm_uuid: ctx.uuid})
@@ -165,6 +200,14 @@ defmodule SvmmSchedulerTest do
       # The key attaches the agent's side; the browser's id does not.
       assert {:ok, ^sid} = Svmm.Console.attach_agent(key, self())
       Svmm.Console.close(sid)
+    end
+
+    test "open_console can ask for the serial console", ctx do
+      assert {:ok, %{agent_id: agent}} =
+               SvmmScheduler.open_console(ctx.uuid, owner: "alice", kind: :serial)
+
+      assert_receive {:sent, ^agent, %{action: :open_console, params: %{kind: :serial}}}
+      assert Svmm.Console.count() >= 1
     end
 
     test "open_console refuses what cannot be placed and leaves no session", ctx do

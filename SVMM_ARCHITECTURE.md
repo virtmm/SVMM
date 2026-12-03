@@ -1247,8 +1247,12 @@ never imports `commanded`; the two systems meet only at this ACL.
 Callers (UI, REST API, CLI) never pick an agent. They call `SvmmScheduler.submit(action, params)`
 (`apps/svmm_scheduler`), which asks `SvmmScheduler.Placement` for the target, refuses work that
 cannot be placed (`:vm_not_found`, `:host_offline`, `:ambiguous_vm`) and only then calls
-`Svmm.Agents.command/3`. Today the target of every action is the agent that owns the VM. Creating a
-VM will choose a host in the same place, so no caller changes. `svmm_web` has a test that fails if it
+`Svmm.Agents.command/3`. Actions on an existing VM go to the agent that owns it. Creating a VM (`SvmmScheduler.create_vm/2`) has
+no owner, so `Placement.choose_host/4` picks one: live hosts with libvirt working that can run x86_64 or aarch64
+guests, with room for the memory (host memory minus the memory of **every** VM defined on it, running or
+not), preferring hardware virtualization and then the most free memory, and a system connection over a
+session one. An operator-chosen host skips the memory check. The UI (`/vms/new`, Options and XML tabs)
+follows the command and opens the VM once the agent reports it. `svmm_web` has a test that fails if it
 calls `Agents.command` itself.
 
 ### 21.6 Event reference
@@ -1274,6 +1278,8 @@ Commands (server → agent) and their result (agent → server):
 | `io.svmm.command.reboot_vm.v1` | server → agent | `RebootVmCommand` (`vm_uuid`) | `:reboot_vm`, `%{vm_uuid}` |
 | `io.svmm.command.pause_vm.v1` | server → agent | `PauseVmCommand` (`vm_uuid`) | `:pause_vm`, `%{vm_uuid}` |
 | `io.svmm.command.resume_vm.v1` | server → agent | `ResumeVmCommand` (`vm_uuid`) | `:resume_vm`, `%{vm_uuid}` |
+| `io.svmm.command.define_vm.v1` | server → agent | `DefineVmCommand` (`xml`, `start`) | `:define_vm`, `%{xml, start}` |
+| `io.svmm.command.create_vm.v1` | server → agent | `CreateVmCommand` (`VmSpec`, `start`) | `:create_vm`, `%{spec, start}` (`spec` is a normalized `Svmm.Agents.VmSpec` map) |
 | `io.svmm.command.full_refresh.v1` | server → agent | `FullRefreshCommand` | `:full_refresh`, `%{}` |
 | `io.svmm.command.result.v1` | agent → server | `CommandResult` (`status`, `error_code`, `message`, `data`); `correlationid` = command id | `kind: :command_result`, `payload: %{command_id, status, error_code, message, data}` |
 
@@ -1559,4 +1565,5 @@ Rules:
   Either side ending closes the other. The key is never stored in the command record or logged.
 * Limits: 5 sessions per user, 20 per agent. No console credential is persisted; a VNC password set in
   libvirt is asked for in the browser and sent straight to the VNC server.
-* Not done: session (user-level) connections, serial console, backpressure on the relay.
+* Serial console: same session and tunnel, `kind: :serial`. The agent opens the first `<console type="pty">` with `virDomainOpenConsole` when it accepts the command, so "ok" means the console exists and is free (libvirt allows one client). It works on session connections too. The browser side is xterm.js (vendored). Adding a pty console to a VM that has none is not done.
+* Not done: VNC on session (user-level) connections, backpressure on the relay.

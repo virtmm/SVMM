@@ -1,0 +1,117 @@
+defmodule SvmmScheduler.PlacementCreateTest do
+  use ExUnit.Case, async: true
+
+  alias SvmmScheduler.Placement
+
+  @gib 1_073_741_824
+
+  defp conn(agent, opts \\ []) do
+    %{
+      agent_id: agent,
+      alive?: Keyword.get(opts, :alive?, true),
+      libvirt_status: Keyword.get(opts, :libvirt, :ok),
+      connection_type: Keyword.get(opts, :type, :system)
+    }
+  end
+
+  defp host(uuid, gib, conns, opts \\ []) do
+    %{
+      uuid: uuid,
+      memory_bytes: gib * @gib,
+      cluster_id: opts[:cluster],
+      connections: conns,
+      capabilities:
+        Map.new(
+          [
+            guest_architectures: Keyword.get(opts, :archs, ["x86_64"]),
+            hardware_virtualization: Keyword.get(opts, :kvm, true)
+          ],
+          & &1
+        )
+    }
+  end
+
+  defp vm(host_uuid, gib), do: %{host_uuid: host_uuid, memory_bytes: gib * @gib}
+
+  test "picks the host with the most free memory" do
+    hosts = [host("h1", 16, [conn("a1")]), host("h2", 16, [conn("a2")])]
+    vms = [vm("h1", 8), vm("h2", 2)]
+
+    assert {:ok, %{host_uuid: "h2", agent_id: "a2"}} = Placement.choose_host(4 * @gib, hosts, vms)
+  end
+
+  test "stopped VMs still reserve their memory" do
+    hosts = [host("h1", 8, [conn("a1")])]
+    # The VM list does not say whether the VM runs: every VM counts.
+    assert {:error, :insufficient_memory} = Placement.choose_host(4 * @gib, hosts, [vm("h1", 6)])
+    assert {:ok, _} = Placement.choose_host(2 * @gib, hosts, [vm("h1", 6)])
+  end
+
+  test "prefers hardware virtualization over free memory" do
+    hosts = [
+      host("tcg", 64, [conn("a1")], kvm: false),
+      host("kvm", 8, [conn("a2")], kvm: true)
+    ]
+
+    assert {:ok, %{host_uuid: "kvm"}} = Placement.choose_host(@gib, hosts, [])
+  end
+
+  test "skips offline hosts, libvirt-down connections and other architectures" do
+    hosts = [
+      host("off", 64, [conn("a1", alive?: false)]),
+      host("down", 64, [conn("a2", libvirt: :unavailable)]),
+      host("arm", 64, [conn("a3")], archs: ["riscv64"]),
+      host("ok", 4, [conn("a4")])
+    ]
+
+    assert {:ok, %{host_uuid: "ok"}} = Placement.choose_host(@gib, hosts, [])
+    assert {:error, :no_host_available} = Placement.choose_host(@gib, Enum.take(hosts, 3), [])
+    assert {:error, :no_host_available} = Placement.choose_host(@gib, [], [])
+  end
+
+  test "aarch64 hosts are accepted, other architectures are not" do
+    pi = host("pi", 8, [conn("a1")], archs: ["aarch64"])
+    riscv = host("rv", 64, [conn("a2")], archs: ["riscv64"])
+
+    assert {:ok, %{host_uuid: "pi"}} = Placement.choose_host(@gib, [pi, riscv], [])
+    assert {:error, :no_host_available} = Placement.choose_host(@gib, [riscv], [])
+  end
+
+  test "a host that never reported capabilities is considered" do
+    h = %{host("old", 8, [conn("a1")]) | capabilities: %{}}
+    assert {:ok, %{host_uuid: "old"}} = Placement.choose_host(@gib, [h], [])
+  end
+
+  test "prefers the system connection of a host" do
+    h = host("h", 8, [conn("a-session", type: :session), conn("z-system")])
+    assert {:ok, %{agent_id: "z-system"}} = Placement.choose_host(@gib, [h], [])
+
+    h = host("h", 8, [conn("a-session", type: :session), conn("z-system", alive?: false)])
+    assert {:ok, %{agent_id: "a-session"}} = Placement.choose_host(@gib, [h], [])
+  end
+
+  test "restricts to a cluster" do
+    hosts = [
+      host("h1", 64, [conn("a1")], cluster: "c1"),
+      host("h2", 8, [conn("a2")], cluster: "c2")
+    ]
+
+    assert {:ok, %{host_uuid: "h2"}} = Placement.choose_host(@gib, hosts, [], cluster_id: "c2")
+    assert {:error, :no_host_available} = Placement.choose_host(@gib, hosts, [], cluster_id: "c3")
+  end
+
+  test "unknown memory (raw XML) skips the capacity check" do
+    hosts = [host("h1", 1, [conn("a1")])]
+    assert {:ok, _} = Placement.choose_host(0, hosts, [vm("h1", 5)])
+  end
+
+  test "an explicit host must exist and be alive, and its memory is not checked" do
+    hosts = [host("h1", 1, [conn("a1")]), host("h2", 8, [conn("a2", alive?: false)])]
+
+    assert {:ok, %{host_uuid: "h1", agent_id: "a1"}} =
+             Placement.choose_host(64 * @gib, hosts, [], host_uuid: "h1")
+
+    assert {:error, :host_offline} = Placement.choose_host(@gib, hosts, [], host_uuid: "h2")
+    assert {:error, :host_not_found} = Placement.choose_host(@gib, hosts, [], host_uuid: "nope")
+  end
+end

@@ -84,7 +84,7 @@ defmodule SvmmWeb.VmActionsLiveTest do
       button |> LazyHTML.attribute("id") |> List.first() |> String.replace("vm-action-", "")
     end)
     # The console is not a power action.
-    |> Enum.reject(&(&1 == "console"))
+    |> Enum.reject(&(&1 in ["console", "serial"]))
   end
 
   test "a running VM offers pause, reboot and stop, not start", %{conn: conn} = ctx do
@@ -216,6 +216,25 @@ defmodule SvmmWeb.VmActionsLiveTest do
       {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
       assert has_element?(view, "#vm-action-console")
       refute has_element?(view, "#vm-console-panel")
+    end
+
+    test "serial is offered for a running VM on any connection", %{conn: conn} = ctx do
+      setup_vm(ctx, :running, :session)
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+      assert has_element?(view, "#vm-action-serial")
+      refute has_element?(view, "#vm-action-console")
+    end
+
+    test "opening the serial console shows a serial panel", %{conn: conn} = ctx do
+      setup_vm(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+
+      view |> element("#vm-action-serial") |> render_click()
+
+      agent = ctx.agent
+      assert_receive {:sent, ^agent, %{action: :open_console, params: %{kind: :serial}}}
+      assert has_element?(view, "#console-title", "Serial console")
+      assert has_element?(view, ~s(#vm-console-panel [phx-hook=".Serial"]))
     end
 
     test "no console button for a stopped VM or a session connection", %{conn: conn} = ctx do

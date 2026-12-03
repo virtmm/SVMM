@@ -143,6 +143,16 @@ defmodule Svmm.ConsoleTest do
     assert :ok = Console.send_to(s.id, :agent, "still here")
   end
 
+  test "a session remembers its kind and hands it to the browser side" do
+    {:ok, s} = Console.create(%{agent_id: "a", vm_uuid: "vm-1", owner: "alice", kind: :serial})
+    on_exit(fn -> Console.close(s.id) end)
+    assert {:ok, %{kind: :serial}} = Console.attach_browser(s.id, "alice", self())
+
+    {:ok, v} = Console.create(%{agent_id: "a", vm_uuid: "vm-1", owner: "alice"})
+    on_exit(fn -> Console.close(v.id) end)
+    assert {:ok, %{kind: :vnc}} = Console.attach_browser(v.id, "alice", self())
+  end
+
   test "per-owner and per-agent limits" do
     for _ <- 1..5, do: session("limited")
 
