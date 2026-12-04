@@ -152,6 +152,27 @@ defmodule SvmmWeb.HostLive.Index do
                 <span :if={host.limited_visibility?} class="text-xs text-warning">
                   limited visibility
                 </span>
+                <details id={"#{dom_id}-connections"} class="mt-1 text-xs">
+                  <summary class="cursor-pointer text-base-content/60 hover:underline">
+                    {length(host.connections)} {if length(host.connections) == 1,
+                      do: "connection",
+                      else: "connections"}
+                  </summary>
+                  <ul class="mt-1 space-y-1">
+                    <li :for={conn <- host.connections} id={"#{dom_id}-conn-#{conn.agent_id}"}>
+                      <span class="font-mono">{conn.agent_id}</span>
+                      <span class="text-base-content/60">
+                        {conn.connection_type}{if conn.user not in [nil, ""], do: " (#{conn.user})"} · agent {Format.agent_version(
+                          conn.agent_version
+                        )} · libvirt {conn.libvirt_status} · seen {Format.ago(
+                          conn.last_seen,
+                          @now
+                        )}
+                      </span>
+                      <.alive_badge alive={conn.alive?} />
+                    </li>
+                  </ul>
+                </details>
               </td>
               <td class="px-4 py-2"><.alive_badge alive={host.alive?} /></td>
               <td class="px-4 py-2 text-base-content/70">{Format.ago(host.last_seen, @now)}</td>
@@ -184,7 +205,9 @@ defmodule SvmmWeb.HostLive.Index do
               <tr :for={conn <- @hostless} id={"hostless-#{conn.agent_id}"}>
                 <td class="px-4 py-2 font-mono text-xs">
                   {conn.agent_id}
-                  <div class="text-base-content/50">v{conn.agent_version}</div>
+                  <div class="text-base-content/50" title="Agent version">
+                    agent {Format.agent_version(conn.agent_version)}
+                  </div>
                 </td>
                 <td class="px-4 py-2"><.alive_badge alive={conn.alive?} /></td>
                 <td class="px-4 py-2 text-xs text-warning">

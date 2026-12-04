@@ -36,7 +36,8 @@ defmodule SvmmWeb.Router do
 
     live_session :authenticated,
       on_mount: [{SvmmWeb.UserAuth, :require_authenticated}, SvmmWeb.LiveRefresh] do
-      live "/", ServerLive
+      live "/", OverviewLive
+      live "/server", ServerLive
       live "/clusters", ClusterLive.Index
       live "/hosts", HostLive.Index
       live "/hosts/:uuid", HostLive.Show

@@ -113,6 +113,69 @@ defmodule Svmm.Grpc.AgentServerTest do
     GRPC.Stub.end_stream(stream)
   end
 
+  # A host first seen by an agent that could not say what guests can use, then by one that
+  # says why: the host the page reads carries the reason (the update reaches the stored host).
+  test "the reason an agent could not describe guests reaches the host", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    host = "host-#{id}"
+    source = "svmm-agent/#{id}"
+    Phoenix.PubSub.subscribe(Svmm.PubSub, "agents")
+
+    on_exit(fn ->
+      for prefix <- ["topology/hosts/", "topology/connections/"],
+          {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, prefix)),
+          String.contains?(key, id) do
+        EKV.delete(:svmm_cluster, key)
+      end
+    end)
+
+    registration = fn caps ->
+      Events.new_registration(source, %Svmm.Agent.V1.Registration{
+        connection_type: :CONNECTION_TYPE_SYSTEM,
+        agent_version: "0.3.0",
+        libvirt_status: :LIBVIRT_STATUS_OK,
+        host: %Svmm.Agent.V1.HostHardware{uuid: host, hostname: "kvm1", cpu_count: 8},
+        capabilities: caps
+      })
+    end
+
+    old = %Svmm.Agent.V1.HostCapabilities{libvirt_version: "10.0.0"}
+    stream = Stub.connect(channel)
+    GRPC.Stub.send_request(stream, registration.(old))
+    assert_receive %Event{kind: :registration, agent_id: ^id}, 5_000
+    assert %{capabilities: caps} = Svmm.Inventory.get_host(host)
+    refute Map.has_key?(caps, :domain_error)
+
+    why = "libvirt could not describe x86_64 guests: no emulator binary"
+    GRPC.Stub.send_request(stream, registration.(%{old | domain_error: why}))
+    assert_receive %Event{kind: :registration, agent_id: ^id}, 5_000
+
+    # The inventory is read from EKV, which can take a moment to show a write.
+    caps =
+      eventually(
+        fn -> Svmm.Inventory.get_host(host).capabilities end,
+        &(&1[:domain_error] == why)
+      )
+
+    assert %{libvirt_version: "10.0.0", domain_error: ^why} = caps
+    refute Map.has_key?(caps, :domain)
+    GRPC.Stub.end_stream(stream)
+  end
+
+  # Calls `fun` until `ok?` accepts its value, for at most two seconds; returns the last value.
+  defp eventually(fun, ok?, tries \\ 40) do
+    value = fun.()
+
+    if ok?.(value) or tries == 0 do
+      value
+    else
+      receive do
+      after
+        50 -> eventually(fun, ok?, tries - 1)
+      end
+    end
+  end
+
   test "usage reports reach the usage store", %{channel: channel} do
     id = "agent-#{System.unique_integer([:positive])}"
     stream = Stub.connect(channel)

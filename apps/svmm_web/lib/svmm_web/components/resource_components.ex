@@ -5,6 +5,8 @@ defmodule SvmmWeb.ResourceComponents do
   """
   use Phoenix.Component
 
+  alias Phoenix.LiveView.JS
+
   import SvmmWeb.InventoryComponents, only: [empty_state: 1, usage_bar: 1]
   import SvmmWeb.CoreComponents, only: [input: 1]
 
@@ -31,6 +33,7 @@ defmodule SvmmWeb.ResourceComponents do
             <th class="px-4 py-2">Bridge</th>
             <th class="px-4 py-2">Address</th>
             <th class="px-4 py-2">DHCP</th>
+            <th class="px-4 py-2"><span class="sr-only">Details</span></th>
             <th :if={@agent_id} class="px-4 py-2 text-right">VMs</th>
             <th :if={@agent_id} class="px-4 py-2 text-right">Actions</th>
           </tr>
@@ -43,6 +46,9 @@ defmodule SvmmWeb.ResourceComponents do
             <td class="px-4 py-2 font-mono text-xs">{blank(net.bridge)}</td>
             <td class="px-4 py-2 font-mono text-xs">{blank(net.address)}</td>
             <td class="px-4 py-2">{if net.dhcp, do: "yes", else: "no"}</td>
+            <td class="px-4 py-2 text-right">
+              <.detail_toggle id={"#{@id}-#{net.name}-toggle"} target={"#{@id}-#{net.name}-detail"} />
+            </td>
             <td :if={@agent_id} class="px-4 py-2 text-right">
               {users(@users, net.name).total}
             </td>
@@ -89,6 +95,50 @@ defmodule SvmmWeb.ResourceComponents do
               </div>
             </td>
           </tr>
+          <tr
+            :for={net <- @networks}
+            id={"#{@id}-#{net.name}-detail"}
+            class="hidden bg-base-200/30"
+          >
+            <td colspan="9" class="px-4 py-3">
+              <dl class="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+                <div>
+                  <dt class="inline text-base-content/60">UUID:</dt><dd class="inline font-mono">
+                    {blank(net.uuid)}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Defined:</dt><dd class="inline">
+                    {if net.persistent, do: "persistent", else: "transient"}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Autostart:</dt><dd class="inline">
+                    {if net.autostart, do: "yes", else: "no"}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">IPv4 address:</dt><dd class="inline font-mono">
+                    {blank(net.address)}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">DHCP:</dt><dd class="inline">
+                    {if net.dhcp, do: "enabled", else: "off"}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">VMs using it:</dt>
+                  <dd class="inline">
+                    <span :if={users(@users, net.name).vms == []}>none</span>
+                    <span :for={vm <- users(@users, net.name).vms}>
+                      <.link navigate={"/vms/#{vm.agent_id}/#{vm.uuid}"} class="hover:underline">{vm.name}</.link>{" "}
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -126,7 +176,23 @@ defmodule SvmmWeb.ResourceComponents do
     """
   end
 
-  defp users(users, name), do: Map.get(users, name, %{total: 0, running: 0})
+  attr :id, :string, required: true
+  attr :target, :string, required: true
+
+  defp detail_toggle(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      phx-click={JS.toggle(to: "#" <> @target, display: "table-row")}
+      class="rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+    >
+      Details
+    </button>
+    """
+  end
+
+  defp users(users, name), do: Map.get(users, name, %{total: 0, running: 0, vms: []})
 
   defp stop_warning(%{running: 0}, _name), do: nil
 
@@ -190,6 +256,8 @@ defmodule SvmmWeb.ResourceComponents do
 
   attr :id, :string, required: true
   attr :pools, :list, required: true
+  # Pool name => the VMs with a disk in it.
+  attr :users, :map, default: %{}
 
   def pools_table(assigns) do
     ~H"""
@@ -204,6 +272,7 @@ defmodule SvmmWeb.ResourceComponents do
             <th class="px-4 py-2">Path</th>
             <th class="px-4 py-2">Used</th>
             <th class="px-4 py-2 text-right">Volumes</th>
+            <th class="px-4 py-2"><span class="sr-only">Details</span></th>
           </tr>
         </thead>
         <tbody class="divide-y divide-base-300">
@@ -226,6 +295,58 @@ defmodule SvmmWeb.ResourceComponents do
             </td>
             <td class="px-4 py-2 text-right tabular-nums">
               {if pool.active, do: pool.volume_count, else: "-"}
+            </td>
+            <td class="px-4 py-2 text-right">
+              <.detail_toggle id={"#{@id}-#{pool.name}-toggle"} target={"#{@id}-#{pool.name}-detail"} />
+            </td>
+          </tr>
+          <tr
+            :for={pool <- @pools}
+            id={"#{@id}-#{pool.name}-detail"}
+            class="hidden bg-base-200/30"
+          >
+            <td colspan="7" class="px-4 py-3">
+              <dl class="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+                <div>
+                  <dt class="inline text-base-content/60">UUID:</dt><dd class="inline font-mono">
+                    {blank(pool.uuid)}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Defined:</dt><dd class="inline">
+                    {if pool.persistent, do: "persistent", else: "transient"}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Autostart:</dt><dd class="inline">
+                    {if pool.autostart, do: "yes", else: "no"}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Capacity:</dt><dd class="inline">
+                    {Format.bytes(pool.capacity_bytes)}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Allocated:</dt><dd class="inline">
+                    {Format.bytes(pool.allocation_bytes)}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="inline text-base-content/60">Available:</dt><dd class="inline">
+                    {Format.bytes(max(pool.capacity_bytes - pool.allocation_bytes, 0))}
+                  </dd>
+                </div>
+                <div class="sm:col-span-2">
+                  <dt class="inline text-base-content/60">VMs with a disk here:</dt>
+                  <dd class="inline">
+                    <span :if={Map.get(@users, pool.name, []) == []}>none</span>
+                    <span :for={vm <- Map.get(@users, pool.name, [])}>
+                      <.link navigate={"/vms/#{vm.agent_id}/#{vm.uuid}"} class="hover:underline">{vm.name}</.link>{" "}
+                    </span>
+                  </dd>
+                </div>
+              </dl>
             </td>
           </tr>
         </tbody>

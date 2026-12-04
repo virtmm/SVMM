@@ -1823,3 +1823,7 @@ offered there. This needs the Create VM form to let the operator attach the VM t
 reports the host's bridges) and the builder to put the network device first in the boot order. The host
 also needs the iPXE ROMs for QEMU (usually the `ipxe-qemu` package); the agent should report if they are
 missing.
+
+### 21.12 UI organisation
+
+The nav is Overview (`/`), Clusters, Hosts, VMs. "Infrastructure" (`/server`, the state of the SVMM control plane) is in the user menu: it is operations of SVMM itself, not needed all the time. The host page follows Cockpit: VMs first with per-row actions, then collapsed network and storage cards with expandable rows, then connections, hardware and capabilities. The hosts list expands each host's agent connections. Networks and storage have no top-level page; a cluster-level view would be derived from the hosts and is not built. See `docs/inventory-views.md`.

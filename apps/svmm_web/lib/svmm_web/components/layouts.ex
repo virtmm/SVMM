@@ -12,7 +12,7 @@ defmodule SvmmWeb.Layouts do
   embed_templates "layouts/*"
 
   @nav [
-    {:server, "Server", "/"},
+    {:overview, "Overview", "/"},
     {:clusters, "Clusters", "/clusters"},
     {:hosts, "Hosts", "/hosts"},
     {:vms, "VMs", "/vms"}
@@ -58,6 +58,18 @@ defmodule SvmmWeb.Layouts do
         </nav>
         <div :if={@current_user} class="flex items-center gap-3 text-sm">
           <span class="text-base-content/60" id="current-user">{@current_user.username}</span>
+          <.link
+            navigate={~p"/server"}
+            id="nav-server"
+            aria-current={if @active == :server, do: "page"}
+            title="State of the SVMM control plane"
+            class={[
+              "rounded-md px-2 py-1 hover:bg-base-200",
+              (@active == :server && "bg-base-200 text-base-content") || "text-base-content/60"
+            ]}
+          >
+            Infrastructure
+          </.link>
           <.link
             href={~p"/logout"}
             method="delete"

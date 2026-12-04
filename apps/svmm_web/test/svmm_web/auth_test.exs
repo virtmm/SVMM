@@ -28,7 +28,7 @@ defmodule SvmmWeb.AuthTest do
     assert redirected_to(conn) == "/"
     assert get_session(conn, "username") == name
 
-    assert conn |> recycle() |> get(~p"/") |> html_response(200) =~ "Server"
+    assert conn |> recycle() |> get(~p"/") |> html_response(200) =~ "Overview"
   end
 
   test "invalid credentials re-render the form with an error", %{conn: conn, name: name} do

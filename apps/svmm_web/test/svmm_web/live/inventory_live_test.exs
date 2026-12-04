@@ -62,7 +62,7 @@ defmodule SvmmWeb.InventoryLiveTest do
   describe "server page" do
     test "shows nodes, counts and health", %{conn: conn} do
       register("a1", "h1")
-      {:ok, view, html} = live(conn, ~p"/")
+      {:ok, view, html} = live(conn, ~p"/server")
 
       assert html =~ "SVMM nodes"
       assert has_element?(view, "#nodes tr", "(this node)")
@@ -71,6 +71,27 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#health", "EKV store")
       assert has_element?(view, "#inventory", "1 alive / 1")
       assert has_element?(view, "#nav-server[aria-current=page]")
+    end
+  end
+
+  describe "overview page" do
+    test "counts what exists and says when all is well", %{conn: conn} do
+      register("a1", "h1")
+      {:ok, view, _} = live(conn, ~p"/")
+
+      assert has_element?(view, "#stat-hosts", "1 alive")
+      assert has_element?(view, "#attention-none")
+      assert has_element?(view, "#nav-overview[aria-current=page]")
+      refute has_element?(view, "#nav-server[aria-current=page]")
+      assert has_element?(view, "#nav-server")
+    end
+
+    test "lists a host seen through a session connection only", %{conn: conn} do
+      register("a1", "h1", type: :session, user: "alice")
+      {:ok, view, _} = live(conn, ~p"/")
+
+      assert has_element?(view, "#attention-limited-h1", "session connection")
+      refute has_element?(view, "#attention-none")
     end
   end
 
@@ -160,7 +181,7 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#hostless-svma-nolibvirt")
       assert html =~ "no socket"
 
-      {:ok, server, _} = live(conn, ~p"/")
+      {:ok, server, _} = live(conn, ~p"/server")
       assert render(server) =~ "1 without libvirt"
     end
 

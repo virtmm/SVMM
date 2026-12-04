@@ -159,3 +159,10 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 - [ ] `svmm-proto` workflow: pin the protoc version (`arduino/setup-protoc` `version:`) to the one that wrote the committed files (`libprotoc 36.2`, recorded in the generated headers), or `make check` fails on the header line
 - [ ] Add a CI workflow to `SVMM` (`mix precommit`, with the Elixir/OTP versions of `.tool-versions`); there is none today
 
+
+## UI follow-ups (design only)
+
+- [ ] Volumes of a pool on demand: command plus a dedicated reply message, short server-side cache, stale value shown with its age, timeout, refresh button, limit/paging
+- [ ] Network detail from the agent: DHCP range, static host entries, IPv6 (additive proto fields)
+- [ ] Cluster-level networks and storage, derived from the hosts (not before clusters can be compared)
+- [ ] Header status indicator for hosts that need attention

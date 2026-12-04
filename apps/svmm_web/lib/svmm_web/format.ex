@@ -49,6 +49,18 @@ defmodule SvmmWeb.Format do
   def connection_label(:session), do: "session"
   def connection_label(_), do: "-"
 
+  @doc """
+  The agent version as shown: a release number gets a `v` ("0.3.0" is "v0.3.0"); a build from a
+  commit ("7b770dd-dirty") is shown as it is. Agents that did not report one show "unknown".
+  """
+  @spec agent_version(String.t() | nil) :: String.t()
+  def agent_version(version) when version in [nil, ""], do: "unknown"
+  def agent_version("v" <> _ = version), do: version
+
+  def agent_version(version) do
+    if Regex.match?(~r/^\d+\.\d+/, version), do: "v" <> version, else: version
+  end
+
   @doc "Host label: hostname, or the UUID when there is none."
   @spec host_name(map()) :: String.t()
   def host_name(%{hostname: name}) when name not in [nil, ""], do: name

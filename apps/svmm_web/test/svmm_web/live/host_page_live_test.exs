@@ -1,0 +1,167 @@
+defmodule SvmmWeb.HostPageLiveTest do
+  use SvmmWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias Svmm.Agents.{Event, Ingress}
+
+  defmodule StubTransport do
+    @moduledoc false
+    @behaviour Svmm.Agents.Transport
+
+    @impl true
+    def send_command(agent_id, command) do
+      send(Application.fetch_env!(:svmm, :stub_pid), {:sent, agent_id, command})
+      :ok
+    end
+
+    @impl true
+    def connected?(_agent_id), do: true
+
+    @impl true
+    def connected_count, do: 1
+  end
+
+  setup [:register_and_log_in]
+
+  setup do
+    clean_inventory_on_exit()
+    previous = Application.fetch_env(:svmm, :agent_transport)
+    Application.put_env(:svmm, :agent_transport, StubTransport)
+    Application.put_env(:svmm, :stub_pid, self())
+
+    on_exit(fn ->
+      Application.delete_env(:svmm, :stub_pid)
+
+      case previous do
+        {:ok, value} -> Application.put_env(:svmm, :agent_transport, value)
+        :error -> Application.delete_env(:svmm, :agent_transport)
+      end
+    end)
+
+    n = System.unique_integer([:positive])
+    {:ok, agent: "pg-agent-#{n}", host: "pg-host-#{n}", uuid: "pg-vm-#{n}"}
+  end
+
+  @xml """
+  <domain type='kvm'><name>vm-one</name>
+    <devices>
+      <disk type='file' device='disk'><source file='/var/lib/libvirt/images/vm-one.qcow2'/><target dev='vda' bus='virtio'/></disk>
+      <interface type='network'><source network='default'/><model type='virtio'/></interface>
+    </devices>
+  </domain>
+  """
+
+  defp setup_host(ctx, state) do
+    send_event(ctx.agent, :registration, %{
+      connection_type: :system,
+      user: "",
+      agent_version: "0.2.0",
+      host: %{uuid: ctx.host, hostname: "kvm", os: %{}, cpu_model: "x", cpu_count: 8}
+    })
+
+    send_event(ctx.agent, :vm, %{
+      change: :added,
+      uuid: ctx.uuid,
+      name: "vm-one",
+      state: state,
+      vcpus: 2,
+      memory_bytes: 2_147_483_648,
+      xml: @xml
+    })
+
+    send_event(ctx.agent, :host_resources, %{
+      networks: [
+        %{
+          name: "default",
+          uuid: "n1",
+          active: true,
+          persistent: true,
+          autostart: true,
+          bridge: "virbr0",
+          forward_mode: "nat",
+          address: "192.168.122.1/24",
+          dhcp: true
+        }
+      ],
+      pools: [
+        %{
+          name: "images",
+          uuid: "p1",
+          active: true,
+          persistent: true,
+          autostart: true,
+          type: "dir",
+          path: "/var/lib/libvirt/images",
+          capacity_bytes: 40_000_000_000,
+          allocation_bytes: 2_390_000_000,
+          volume_count: 1
+        }
+      ]
+    })
+  end
+
+  defp send_event(agent, kind, payload) do
+    Ingress.handle(%Event{
+      kind: kind,
+      agent_id: agent,
+      received_at: DateTime.utc_now(),
+      payload: payload
+    })
+  end
+
+  test "networks and storage are collapsed cards with a count", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+    assert has_element?(view, "#networks-card #networks-count", "1")
+    assert has_element?(view, "#pools-card #pools-count", "1")
+    refute has_element?(view, "#networks-card[open]")
+    assert has_element?(view, "#networks-#{ctx.agent}-default-detail")
+  end
+
+  test "details name the VMs that use a network and a pool", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+    assert has_element?(view, "#networks-#{ctx.agent}-default-detail a", "vm-one")
+    assert has_element?(view, "#pools-#{ctx.agent}-images-detail a", "vm-one")
+    assert has_element?(view, "#networks-#{ctx.agent}-default-toggle")
+  end
+
+  test "a running VM offers shut down, a stopped one start", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+    row = "#vm-#{ctx.agent}-#{ctx.uuid}"
+
+    assert has_element?(view, "#{row}-stop")
+    refute has_element?(view, "#{row}-start")
+    assert has_element?(view, "#{row}-console")
+
+    agent = ctx.agent
+    vm = ctx.uuid
+    view |> element("#{row}-stop") |> render_click()
+    assert_receive {:sent, ^agent, %{action: :stop_vm, params: %{vm_uuid: ^vm, force: false}}}
+  end
+
+  test "a stopped VM can be started and has no console", %{conn: conn} = ctx do
+    setup_host(ctx, :shutoff)
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+    row = "#vm-#{ctx.agent}-#{ctx.uuid}"
+
+    assert has_element?(view, "#{row}-start")
+    refute has_element?(view, "#{row}-console")
+
+    agent = ctx.agent
+    view |> element("#{row}-start") |> render_click()
+    assert_receive {:sent, ^agent, %{action: :start_vm}}
+  end
+
+  test "the hosts list expands to the connections of a host", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+    {:ok, view, _} = live(conn, ~p"/hosts")
+
+    assert has_element?(view, "#host-#{ctx.host}-connections")
+    assert has_element?(view, "#host-#{ctx.host}-conn-#{ctx.agent}", ctx.agent)
+  end
+end

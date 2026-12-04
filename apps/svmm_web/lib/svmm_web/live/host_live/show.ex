@@ -32,6 +32,10 @@ defmodule SvmmWeb.HostLive.Show do
     "start" => "true"
   }
   @network_actions [:create_network, :network_action]
+  @vm_actions %{
+    "start" => {:start_vm, %{}, "Start"},
+    "stop" => {:stop_vm, %{force: false}, "Shut down"}
+  }
 
   @impl true
   def mount(%{"uuid" => uuid}, _session, socket) do
@@ -127,6 +131,24 @@ defmodule SvmmWeb.HostLive.Show do
     end
   end
 
+  def handle_event("vm_action", %{"agent" => agent, "uuid" => uuid, "action" => name}, socket) do
+    vm = Enum.find(socket.assigns.vms, &(&1.agent_id == agent and &1.uuid == uuid))
+
+    with %{} <- vm,
+         {action, params, label} <- Map.get(@vm_actions, name),
+         true <- vm.alive? and name in vm_actions_for(vm) do
+      case SvmmScheduler.submit(action, Map.merge(params, %{vm_uuid: uuid, agent_id: agent})) do
+        {:ok, _id} ->
+          {:noreply, put_flash(socket, :info, "#{label} sent to the agent.")}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "#{label} was not sent (#{inspect(reason)}).")}
+      end
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That action is not available right now.")}
+    end
+  end
+
   defp submit_network(socket, action, params) do
     case SvmmScheduler.submit(action, params) do
       {:ok, _} ->
@@ -175,9 +197,44 @@ defmodule SvmmWeb.HostLive.Show do
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Map.new(fn {name, users} ->
-      {name, %{total: length(users), running: Enum.count(users, &running?/1)}}
+      {name, %{total: length(users), running: Enum.count(users, &running?/1), vms: users}}
     end)
   end
+
+  # Pool name => the VMs of this connection with a disk under the pool's path.
+  defp pool_users(vms, conn) do
+    pools = Enum.filter(conn.resources.pools, &(&1.path not in [nil, ""]))
+
+    vms
+    |> Enum.filter(&(&1.agent_id == conn.agent_id))
+    |> Enum.flat_map(fn vm ->
+      case VmDevices.parse(vm.xml) do
+        {:ok, %{disks: disks}} ->
+          for pool <- pools, Enum.any?(disks, &in_pool?(&1.source, pool)), do: {pool.name, vm}
+
+        _ ->
+          []
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp in_pool?(source, pool),
+    do: String.starts_with?(source, String.trim_trailing(pool.path, "/") <> "/")
+
+  # The actions the list offers for a VM: start when it is off, shut down when it runs.
+  defp vm_actions_for(vm) do
+    case vm.effective_state do
+      state when state in [:running, :blocked] -> ["stop"]
+      state when state in [:shutoff, :crashed] -> ["start"]
+      _ -> []
+    end
+  end
+
+  defp console_window?(vm), do: SvmmWeb.VmLive.Show.console_available?(vm, :vnc)
+
+  defp reporting_count(host, key),
+    do: host |> reporting() |> Enum.map(&length(Map.fetch!(&1.resources, key))) |> Enum.sum()
 
   defp uses?(%{type: "network", source: source}, net), do: source == net.name
 
@@ -256,6 +313,84 @@ defmodule SvmmWeb.HostLive.Show do
         agent with a system connection (qemu:///system) for the full picture.
       </p>
 
+      <section class="mb-8" aria-labelledby="host-vms-title">
+        <h2
+          id="host-vms-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Virtual machines ({length(@vms)})
+        </h2>
+        <.empty_state :if={@vms == []} id="host-vms-empty" message="No VMs on this host." />
+        <div :if={@vms != []} class="overflow-x-auto rounded-xl border border-base-300">
+          <table class="w-full text-sm" id="host-vms">
+            <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+              <tr>
+                <th class="px-4 py-2">Name</th>
+                <th class="px-4 py-2">State</th>
+                <th class="px-4 py-2">Connection</th>
+                <th class="px-4 py-2 text-right">CPU</th>
+                <th class="px-4 py-2 text-right">Memory</th>
+                <th class="px-4 py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-base-300">
+              <tr :for={vm <- @vms} id={"vm-#{vm.agent_id}-#{vm.uuid}"}>
+                <td class="px-4 py-2">
+                  <.link
+                    navigate={~p"/vms/#{vm.agent_id}/#{vm.uuid}"}
+                    class="font-medium hover:underline"
+                  >
+                    {vm.name}
+                  </.link>
+                </td>
+                <td class="px-4 py-2"><.state_badge state={vm.effective_state} /></td>
+                <td class="px-4 py-2"><.connection_badge type={vm.connection_type} /></td>
+                <td class="px-4 py-2 text-right tabular-nums">
+                  {vm.vcpus} vCPU<span :if={vm.usage && is_float(vm.usage.cpu_percent)}>
+                    &middot; {Format.percent(vm.usage.cpu_percent)}
+                  </span>
+                </td>
+                <td class="px-4 py-2 text-right tabular-nums">{Format.bytes(vm.memory_bytes)}</td>
+                <td class="px-4 py-2 text-right">
+                  <div class="flex justify-end gap-1">
+                    <button
+                      :for={name <- vm_actions_for(vm)}
+                      :if={vm.alive?}
+                      type="button"
+                      id={"vm-#{vm.agent_id}-#{vm.uuid}-#{name}"}
+                      phx-click="vm_action"
+                      phx-value-agent={vm.agent_id}
+                      phx-value-uuid={vm.uuid}
+                      phx-value-action={name}
+                      class="rounded-md border border-base-300 px-2 py-0.5 text-xs transition-colors hover:bg-base-200"
+                    >
+                      {if name == "start", do: "Start", else: "Shut down"}
+                    </button>
+                    <.link
+                      :if={console_window?(vm)}
+                      id={"vm-#{vm.agent_id}-#{vm.uuid}-console"}
+                      href={~p"/vms/#{vm.agent_id}/#{vm.uuid}/console"}
+                      target="_blank"
+                      rel="noopener"
+                      class="rounded-md border border-primary/40 px-2 py-0.5 text-xs text-primary hover:bg-primary/10"
+                    >
+                      Console
+                    </.link>
+                    <.link
+                      navigate={~p"/vms/#{vm.agent_id}/#{vm.uuid}"}
+                      id={"vm-#{vm.agent_id}-#{vm.uuid}-open"}
+                      class="rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+                    >
+                      Open
+                    </.link>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="grid gap-6 lg:grid-cols-2">
         <div>
           <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
@@ -316,7 +451,9 @@ defmodule SvmmWeb.HostLive.Show do
                 <tr :for={conn <- @host.connections} id={"conn-#{conn.agent_id}"}>
                   <td class="px-4 py-2 font-mono text-xs">
                     {conn.agent_id}
-                    <div class="text-base-content/50">v{conn.agent_version}</div>
+                    <div class="text-base-content/50" title="Agent version">
+                      agent {Format.agent_version(conn.agent_version)}
+                    </div>
                   </td>
                   <td class="px-4 py-2">
                     <.connection_badge type={conn.connection_type} user={conn.user} />
@@ -336,173 +473,190 @@ defmodule SvmmWeb.HostLive.Show do
         </div>
       </section>
 
-      <section class="mt-8" aria-labelledby="capabilities-title">
-        <h2
-          id="capabilities-title"
-          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
-        >
-          Capabilities
-        </h2>
-        <.empty_state
-          :if={@host.capabilities == %{}}
-          id="capabilities-empty"
-          message="This host has not reported its capabilities (older agent)."
-        />
-        <dl
-          :if={@host.capabilities != %{}}
-          id="capabilities"
-          class="divide-y divide-base-300 rounded-xl border border-base-300 text-sm"
-        >
-          <div class="flex justify-between px-4 py-2">
-            <dt class="text-base-content/60">Hypervisor</dt>
-            <dd id="cap-hypervisor">
-              {present(@host.capabilities[:hypervisor_type])} {@host.capabilities[:hypervisor_version]}
-            </dd>
-          </div>
-          <div class="flex justify-between px-4 py-2">
-            <dt class="text-base-content/60">libvirt</dt>
-            <dd id="cap-libvirt">{present(@host.capabilities[:libvirt_version])}</dd>
-          </div>
-          <div class="flex justify-between px-4 py-2">
-            <dt class="text-base-content/60">Hardware virtualization</dt>
-            <dd id="cap-hardware-virt">
-              <span :if={@host.capabilities[:hardware_virtualization]} class="text-success">
-                available (KVM)
-              </span>
-              <span :if={!@host.capabilities[:hardware_virtualization]} class="text-warning">
-                not available, guests are emulated and slow
-              </span>
-            </dd>
-          </div>
-          <div class="flex justify-between px-4 py-2">
-            <dt class="text-base-content/60">Max vCPUs per VM</dt>
-            <dd id="cap-max-vcpus">{present(positive(@host.capabilities[:max_vcpus]))}</dd>
-          </div>
-          <div class="flex justify-between px-4 py-2">
-            <dt class="text-base-content/60">Guest architectures</dt>
-            <dd id="cap-archs">{names(@host.capabilities[:guest_architectures])}</dd>
-          </div>
-          <div class="flex justify-between px-4 py-2">
-            <dt class="text-base-content/60">Tools found</dt>
-            <dd id="cap-tools">{names(@host.capabilities[:available_tools])}</dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="mt-8" aria-labelledby="guest-title">
-        <h2
-          id="guest-title"
-          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
-        >
-          What VMs can use here
-        </h2>
-        <.empty_state
-          :if={@host.capabilities[:domain] == nil}
-          id="guest-empty"
-          message={guest_empty_message(@host.capabilities[:domain_error])}
-        />
-        <div :if={@host.capabilities[:domain]} class="space-y-3">
+      <details id="technical-details" class="mt-8 rounded-xl border border-base-300 p-4">
+        <summary class="cursor-pointer text-sm font-semibold">
+          Capabilities and what VMs can use here
+        </summary>
+        <section class="mt-4" aria-labelledby="capabilities-title">
+          <h2
+            id="capabilities-title"
+            class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+          >
+            Capabilities
+          </h2>
+          <.empty_state
+            :if={@host.capabilities == %{}}
+            id="capabilities-empty"
+            message="This host has not reported its capabilities (older agent)."
+          />
           <dl
-            id="guest-caps"
+            :if={@host.capabilities != %{}}
+            id="capabilities"
             class="divide-y divide-base-300 rounded-xl border border-base-300 text-sm"
           >
             <div class="flex justify-between px-4 py-2">
-              <dt class="text-base-content/60">Architecture / machine</dt>
-              <dd id="guest-arch">
-                {@host.capabilities.domain.arch} / {present(@host.capabilities.domain.machine)}
+              <dt class="text-base-content/60">Hypervisor</dt>
+              <dd id="cap-hypervisor">
+                {present(@host.capabilities[:hypervisor_type])} {@host.capabilities[
+                  :hypervisor_version
+                ]}
               </dd>
             </div>
             <div class="flex justify-between px-4 py-2">
-              <dt class="text-base-content/60">Max vCPUs of this machine type</dt>
-              <dd id="guest-max-vcpus">
-                {present(positive(@host.capabilities.domain.max_vcpus))}
+              <dt class="text-base-content/60">libvirt</dt>
+              <dd id="cap-libvirt">{present(@host.capabilities[:libvirt_version])}</dd>
+            </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">Hardware virtualization</dt>
+              <dd id="cap-hardware-virt">
+                <span :if={@host.capabilities[:hardware_virtualization]} class="text-success">
+                  available (KVM)
+                </span>
+                <span :if={!@host.capabilities[:hardware_virtualization]} class="text-warning">
+                  not available, guests are emulated and slow
+                </span>
               </dd>
             </div>
             <div class="flex justify-between px-4 py-2">
-              <dt class="text-base-content/60">Disk buses</dt>
-              <dd id="guest-buses">{names(@host.capabilities.domain.disk_bus_types)}</dd>
+              <dt class="text-base-content/60">Max vCPUs per VM</dt>
+              <dd id="cap-max-vcpus">{present(positive(@host.capabilities[:max_vcpus]))}</dd>
             </div>
             <div class="flex justify-between px-4 py-2">
-              <dt class="text-base-content/60">Host CPU model</dt>
-              <dd id="guest-cpu-model">{present(@host.capabilities.domain.cpu_host_model)}</dd>
+              <dt class="text-base-content/60">Guest architectures</dt>
+              <dd id="cap-archs">{names(@host.capabilities[:guest_architectures])}</dd>
             </div>
             <div class="flex justify-between px-4 py-2">
-              <dt class="text-base-content/60">CPU models</dt>
-              <dd id="guest-cpu-models">{length(@host.capabilities.domain.cpu_models)}</dd>
+              <dt class="text-base-content/60">Tools found</dt>
+              <dd id="cap-tools">{names(@host.capabilities[:available_tools])}</dd>
             </div>
           </dl>
-        </div>
-        <ul id="feature-gates" class="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-          <li
-            :for={{feature, label} <- @gates}
-            id={"gate-#{feature}"}
-            data-answer={gate(@host, feature)}
-            class="flex items-start justify-between gap-3 rounded-lg border border-base-300 px-3 py-2"
+        </section>
+
+        <section class="mt-8" aria-labelledby="guest-title">
+          <h2
+            id="guest-title"
+            class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
           >
-            <span>{label}</span>
-            <span
-              class={[
-                "text-xs font-medium",
-                gate(@host, feature) == :yes && "text-success",
-                gate(@host, feature) == :no && "text-warning",
-                gate(@host, feature) == :unknown && "text-base-content/50"
-              ]}
-              title={if gate(@host, feature) == :no, do: Svmm.Capabilities.reason(feature)}
+            What VMs can use here
+          </h2>
+          <.empty_state
+            :if={@host.capabilities[:domain] == nil}
+            id="guest-empty"
+            message={guest_empty_message(@host.capabilities[:domain_error])}
+          />
+          <div :if={@host.capabilities[:domain]} class="space-y-3">
+            <dl
+              id="guest-caps"
+              class="divide-y divide-base-300 rounded-xl border border-base-300 text-sm"
             >
-              {gate_text(gate(@host, feature))}
-            </span>
-          </li>
-        </ul>
-      </section>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Architecture / machine</dt>
+                <dd id="guest-arch">
+                  {@host.capabilities.domain.arch} / {present(@host.capabilities.domain.machine)}
+                </dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Max vCPUs of this machine type</dt>
+                <dd id="guest-max-vcpus">
+                  {present(positive(@host.capabilities.domain.max_vcpus))}
+                </dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Disk buses</dt>
+                <dd id="guest-buses">{names(@host.capabilities.domain.disk_bus_types)}</dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Host CPU model</dt>
+                <dd id="guest-cpu-model">{present(@host.capabilities.domain.cpu_host_model)}</dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">CPU models</dt>
+                <dd id="guest-cpu-models">{length(@host.capabilities.domain.cpu_models)}</dd>
+              </div>
+            </dl>
+          </div>
+          <ul id="feature-gates" class="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+            <li
+              :for={{feature, label} <- @gates}
+              id={"gate-#{feature}"}
+              data-answer={gate(@host, feature)}
+              class="flex items-start justify-between gap-3 rounded-lg border border-base-300 px-3 py-2"
+            >
+              <span>{label}</span>
+              <span
+                class={[
+                  "text-xs font-medium",
+                  gate(@host, feature) == :yes && "text-success",
+                  gate(@host, feature) == :no && "text-warning",
+                  gate(@host, feature) == :unknown && "text-base-content/50"
+                ]}
+                title={if gate(@host, feature) == :no, do: Svmm.Capabilities.reason(feature)}
+              >
+                {gate_text(gate(@host, feature))}
+              </span>
+            </li>
+          </ul>
+        </section>
+      </details>
 
-      <section
-        :for={conn <- reporting(@host)}
-        class="mt-8"
-        id={"resources-#{conn.agent_id}"}
-        aria-label="Networks and storage"
-      >
-        <h2 class="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
-          Virtual networks
-          <.connection_badge
-            :if={length(reporting(@host)) > 1}
-            type={conn.connection_type}
-            user={conn.user}
-          />
-        </h2>
-        <.networks_table
-          id={"networks-#{conn.agent_id}"}
-          networks={conn.resources.networks}
-          agent_id={if manage?(conn), do: conn.agent_id}
-          users={network_users(@vms, conn)}
-        />
-        <.network_form
-          :if={manage?(conn)}
-          id={"network-create-#{conn.agent_id}"}
-          agent_id={conn.agent_id}
-          form={@network_form}
-        />
+      <div class="mt-8 grid gap-4 lg:grid-cols-2">
+        <details id="networks-card" class="rounded-xl border border-base-300 p-4 lg:col-span-1">
+          <summary class="cursor-pointer text-sm font-semibold">
+            <span id="networks-count">{reporting_count(@host, :networks)}</span>
+            {if reporting_count(@host, :networks) == 1, do: "network", else: "networks"}
+          </summary>
+          <div :for={conn <- reporting(@host)} id={"resources-#{conn.agent_id}"} class="mt-3">
+            <h3
+              :if={length(reporting(@host)) > 1}
+              class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-base-content/60"
+            >
+              <.connection_badge type={conn.connection_type} user={conn.user} />
+            </h3>
+            <.networks_table
+              id={"networks-#{conn.agent_id}"}
+              networks={conn.resources.networks}
+              agent_id={if manage?(conn), do: conn.agent_id}
+              users={network_users(@vms, conn)}
+            />
+            <.network_form
+              :if={manage?(conn)}
+              id={"network-create-#{conn.agent_id}"}
+              agent_id={conn.agent_id}
+              form={@network_form}
+            />
+            <p class="mt-1 text-xs text-base-content/50">
+              Reported {Format.ago(conn.resources.reported_at, @now)}.
+            </p>
+          </div>
+          <p
+            :if={reporting(@host) == []}
+            id="resources-empty"
+            class="mt-2 text-sm text-base-content/60"
+          >
+            This host has not reported its virtual networks and storage pools yet.
+          </p>
+        </details>
 
-        <h2 class="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
-          Storage pools
-          <.connection_badge
-            :if={length(reporting(@host)) > 1}
-            type={conn.connection_type}
-            user={conn.user}
-          />
-        </h2>
-        <.pools_table id={"pools-#{conn.agent_id}"} pools={conn.resources.pools} />
-        <p class="mt-1 text-xs text-base-content/50">
-          Reported {Format.ago(conn.resources.reported_at, @now)}.
-        </p>
-      </section>
-
-      <p
-        :if={reporting(@host) == []}
-        id="resources-empty"
-        class="mt-8 text-sm text-base-content/60"
-      >
-        This host has not reported its virtual networks and storage pools yet.
-      </p>
+        <details id="pools-card" class="rounded-xl border border-base-300 p-4 lg:col-span-1">
+          <summary class="cursor-pointer text-sm font-semibold">
+            <span id="pools-count">{reporting_count(@host, :pools)}</span>
+            {if reporting_count(@host, :pools) == 1, do: "storage pool", else: "storage pools"}
+          </summary>
+          <div :for={conn <- reporting(@host)} id={"pool-resources-#{conn.agent_id}"} class="mt-3">
+            <h3
+              :if={length(reporting(@host)) > 1}
+              class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-base-content/60"
+            >
+              <.connection_badge type={conn.connection_type} user={conn.user} />
+            </h3>
+            <.pools_table
+              id={"pools-#{conn.agent_id}"}
+              pools={conn.resources.pools}
+              users={pool_users(@vms, conn)}
+            />
+          </div>
+        </details>
+      </div>
 
       <section class="mt-8">
         <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
@@ -529,42 +683,6 @@ defmodule SvmmWeb.HostLive.Show do
                 <td class="px-4 py-2 font-mono text-xs">{nic.mac}</td>
                 <td class="px-4 py-2">{if nic.link_up, do: "up", else: "down"}</td>
                 <td class="px-4 py-2 font-mono text-xs">{Enum.join(nic.addresses, ", ")}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="mt-8">
-        <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
-          VMs on this host ({length(@vms)})
-        </h2>
-        <.empty_state :if={@vms == []} id="host-vms-empty" message="No VMs on this host." />
-        <div :if={@vms != []} class="overflow-x-auto rounded-xl border border-base-300">
-          <table class="w-full text-sm" id="host-vms">
-            <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
-              <tr>
-                <th class="px-4 py-2">Name</th>
-                <th class="px-4 py-2">State</th>
-                <th class="px-4 py-2">Connection</th>
-                <th class="px-4 py-2 text-right">vCPU</th>
-                <th class="px-4 py-2 text-right">Memory</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-base-300">
-              <tr :for={vm <- @vms} id={"vm-#{vm.agent_id}-#{vm.uuid}"}>
-                <td class="px-4 py-2">
-                  <.link
-                    navigate={~p"/vms/#{vm.agent_id}/#{vm.uuid}"}
-                    class="font-medium hover:underline"
-                  >
-                    {vm.name}
-                  </.link>
-                </td>
-                <td class="px-4 py-2"><.state_badge state={vm.effective_state} /></td>
-                <td class="px-4 py-2"><.connection_badge type={vm.connection_type} /></td>
-                <td class="px-4 py-2 text-right tabular-nums">{vm.vcpus}</td>
-                <td class="px-4 py-2 text-right tabular-nums">{Format.bytes(vm.memory_bytes)}</td>
               </tr>
             </tbody>
           </table>
