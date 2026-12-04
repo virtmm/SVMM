@@ -90,6 +90,25 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Floating IP configuration for server failover
 - [ ] Test primary / replica failover (TLS + floating IP verification)
 
+### Desired state and workload placement (design in SVMM_ARCHITECTURE.md §23)
+
+- [ ] Refactor `Placement` into filters and scoring; reserve memory for in-flight creates
+- [ ] Workloads (desired state) in topology and a reconciler: replicas, `spread` required/preferred/none
+- [ ] Placement mode per workload: pinned (libvirt autostart, toggle) or cluster-managed (agent waits for the scheduler after reconnect)
+- [ ] `goodbye` event (reboot, poweroff, maintenance, agent_restart); `autostart` reported per VM; `set_autostart` and `undefine_vm` actions
+- [ ] Cluster-managed restart: start on the same host when it returns, relocate after `restart_grace` if tagged, stop stale copies by generation
+- [ ] Host cordon and drain
+- [ ] `migrate_vm` action and host compatibility checks (CPU model, networks, pools, storage)
+- [ ] Fencing (IPMI/Redfish) for safe failover of workloads with shared disks
+- [ ] Host topology report: NUMA nodes, CPUs and memory per node, huge pages, host PCI devices with IOMMU group and driver (`node_device.v1`)
+- [ ] Capability gates: IOMMU enabled, VFIO available, huge pages configured; none of passthrough or privileged pinning on session-only hosts
+- [ ] VM spec and XML builder: CPU pinning (`vcpupin`, `emulatorpin`, `iothreadpin`), vCPU topology, NUMA, huge pages, `host-passthrough`
+- [ ] VM spec and XML builder: PCI and GPU passthrough (`hostdev`, VFIO, SR-IOV), IOMMU group aware; by PCI address when pinned, by device class and count when cluster-managed
+- [ ] Exclusive CPU and device accounting in the scheduler; CPU pinning and NUMA force a pinned workload (SAP), passthrough works in both modes but excludes the VM from live migration
+- [ ] UI: pinning and passthrough in Create VM; held CPUs and devices on the VM and host pages
+- [ ] Hide, not disable, options a host cannot do (UEFI and PXE are shown disabled today); offer them under "Automatic" only if a host of the cluster can
+- [ ] PXE by network attachment, not connection type: attach a VM to a host bridge (agent reports bridges, `qemu-bridge-helper` and iPXE ROMs), network first in boot order; gate PXE on that
+
 ## 7. Security, Users & Access Control
 
 - [ ] mTLS for the server / agent gRPC channel (architecture §22.6)
@@ -130,3 +149,4 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 - [ ] `svmm-agent` workflow: install `libvirt-dev` and `pkg-config` before `make lint` / `make test` (the agent builds with CGO against libvirt)
 - [ ] `svmm-proto` workflow: pin the protoc version (`arduino/setup-protoc` `version:`) to the one that wrote the committed files (`libprotoc 36.2`, recorded in the generated headers), or `make check` fails on the header line
 - [ ] Add a CI workflow to `SVMM` (`mix precommit`, with the Elixir/OTP versions of `.tool-versions`); there is none today
+

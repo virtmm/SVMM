@@ -1612,3 +1612,167 @@ interfaces from the raw domain XML already stored with the VM (`:xmerl`, documen
 ENTITY are refused). The VM page shows them, or says the XML could not be read.
 
 * Not done: volumes per pool, disk usage, managing networks and pools.
+
+## 23. Desired state, placement and failover (design, not implemented)
+
+Today `SvmmScheduler` is stateless: one request, one placement, one command. This section is the design
+for a scheduler that holds a **desired state** and works to keep it true. Decisions marked *open* are not
+settled.
+
+### 23.1 Workload (desired state)
+
+A `Workload` is stored in topology (`topology/workloads/<id>`): the VM spec (or raw XML, one replica
+only), `replicas`, desired power state, `placement` (`{:pinned, host_uuid}` or `:cluster`, see 23.4), `spread` (`:required | :preferred | :none`, cluster-managed only), `failover`
+(`:none | :on_goodbye | :on_loss`, default `:none`), `restart_grace`, optional `cluster_id`. A single VM is a workload with one replica;
+existing VMs can be adopted. More than one replica needs a spec or template (UUID, MAC, name and disk
+paths must differ per replica).
+
+### 23.2 Reconciler
+
+A GenServer in `svmm_scheduler` (the first scheduler state: in-flight commands, backoff, memory
+reservations). It compares workloads with `Svmm.Inventory` on events and on a periodic tick, and acts only
+through `SvmmScheduler.submit/2`. Idempotent. After an SVMM restart it waits for agents to reconnect before
+judging anything down. Reservations also close the existing race where two quick creates read the same
+stale inventory.
+
+### 23.3 Placement
+
+`Placement` becomes hard filters plus soft scoring.
+
+* Filters: host alive, libvirt working, architecture, memory, the networks and pools the VM needs
+  (from `host_resources`), capability gates, cluster, `spread: :required`, host not cordoned.
+* Scores: free memory, KVM, `spread: :preferred`.
+* With `:required` spread and too few hosts the replica stays pending with a visible reason.
+
+### 23.4 Restart: pinned or cluster-managed
+
+Every workload has a **placement mode**. It decides who restarts the VM and, with it, the libvirt
+`autostart` flag, which the scheduler sets (`set_autostart`) and checks (the agent reports it per VM).
+
+**Pinned** (`placement: {:pinned, host_uuid}`). The VM only ever runs on that host, for things that must
+live in one place. Libvirt restarts it: autostart on, `on_crash` restart. The scheduler never moves it and
+needs no agent connection to bring it back after a host reboot. The restart is a toggle: autostart off
+means the VM stays off after a reboot until someone starts it. SVMM being down changes nothing for it.
+
+**Cluster-managed** (`placement: :cluster`). The scheduler decides where the VM runs, so the agent never
+starts it by itself: autostart is **off**. After any (re)connect the agent sends its current state (the
+existing registration and VM sync) and then **waits for the scheduler**, which answers with what to do:
+
+* start a VM that should run here (or create it, from the stored spec or XML),
+* leave it alone when it is already right,
+* stop or undefine a copy that is stale because the workload now runs, or ran last, elsewhere.
+
+No new message is needed for this: it is the sync that already exists plus ordinary commands
+(`create_vm`, `define_vm`, `start_vm`, `stop_vm`, and new `undefine_vm` and `set_autostart`). The
+workload carries a **generation** and its current host, so the reconciler can tell the current copy
+from a stale one when a partitioned host reconnects with its VM still running.
+
+What the scheduler does with a cluster-managed VM that is not running:
+
+1. If the host's agent is connected, start it there (a host that rebooted).
+2. Otherwise, and only if the workload is tagged `failover: :on_goodbye` or `:on_loss` (default
+   `:none`: never moved), create or start it on another host after `restart_grace` (default 5 minutes
+   from the `goodbye` or the stream drop; a `goodbye` with reason `reboot` waits all of it).
+
+The cost of this mode: while SVMM or the agent connection is down, a rebooted host leaves its
+cluster-managed VMs off. Workloads that cannot accept that should be pinned.
+
+**Agent `goodbye`** (agent to server): reason `reboot`, `poweroff`, `maintenance` or `agent_restart`
+(reboot versus poweroff read from systemd, best effort). There is no server to agent notice; if SVMM
+goes down the hosts keep running unmanaged and the agents reconnect with backoff, and SVMM judges nothing
+down until agents have had time to reconnect after it starts.
+
+**Shared storage and live migration** build on the same mode. A cluster-managed VM on shared storage
+(with libvirt's lock manager, `virtlockd` or `sanlock`, to stop two hosts writing one image) can be moved
+by live migration (§23.5) instead of being restarted. Without shared storage a failover recreates the VM
+with a new disk, so it suits stateless workloads. A silent stream drop does not prove a host is dead,
+hence the grace period; fencing (IPMI/Redfish) is a later addition for shared-disk workloads.
+
+### 23.5 Cluster and live migration
+
+* A cluster is the migration and failure domain.
+* Compatibility between two hosts: architecture and machine type, a common CPU model (not
+  `host-model`/`passthrough`), the same networks and pools, shared storage or copy-storage, host to host
+  libvirt connectivity. System connections only.
+* Agent action `migrate_vm` on the source agent, with a progress event.
+* A workload tracks its VM by UUID wherever it is; a VM reported by two agents during a migration is not
+  `:ambiguous_vm`.
+* Cordon (no new placements) and drain (evacuate by migration, else restart) per host.
+
+### 23.6 Order
+
+1. `Placement` refactor and reservations (no new behaviour).
+2. Workloads and reconciler: replicas and spread, status and reasons in the UI.
+3. `goodbye`, autostart, host-loss failover.
+4. Cordon, `migrate_vm`, compatibility checks.
+
+### 23.7 CPU pinning, PCI and GPU passthrough (for SAP and similar)
+
+These tie a VM to hardware, in two different ways:
+
+* **CPU pinning, NUMA, huge pages** (SAP HANA is the case in point) tie a VM to one host. Such a workload
+  is **pinned** (§23.4).
+* **PCI and GPU passthrough** work in **both** placement modes (cluster-managed: on any node of the
+  cluster that has a free matching device). A passthrough VM cannot be live migrated,
+  but a cluster-managed one can still be started or restarted on any host that has a free matching device.
+
+How a device is asked for depends on the mode:
+
+* **Pinned:** a PCI address on the named host.
+* **Cluster-managed:** a **device class** and a count (for example "1 GPU, vendor 10de, product 2684"), not
+  an address. The scheduler places the VM on a host with that many free devices of that class, and maps the
+  class to the actual addresses of the host it chose when it builds the XML.
+
+Needed in the VM spec and the XML builder:
+
+* **CPU pinning:** `<cputune>` (`vcpupin`, `emulatorpin`, `iothreadpin`), explicit vCPU topology, NUMA
+  (`<numatune>`, `<cpu><numa>`), huge pages (`<memoryBacking>`), `cpu mode=host-passthrough` (also blocks
+  migration).
+* **Passthrough:** PCI devices as `<hostdev>` through VFIO (GPUs, NICs, NVMe, SR-IOV virtual functions).
+  The whole IOMMU group goes together, which for a GPU includes its audio function. UEFI firmware is
+  usually needed for a GPU guest, so the builder and the gates must agree on it.
+
+Needed from the host (agent reports, like `host_resources`):
+
+* NUMA topology (nodes, CPUs per node, memory per node, huge pages free).
+* Host devices (`virNodeDeviceList`: PCI address, vendor and product, class, IOMMU group, driver in use,
+  whether bound to `vfio-pci`), the planned `node_device.v1` event. A device being used by the host
+  itself (it is the display GPU, or its group has other busy devices) is reported as not assignable.
+* Gates (`Svmm.Capabilities`): IOMMU enabled, VFIO available, huge pages configured.
+
+Placement and bookkeeping:
+
+* Pinned CPUs and passed-through devices are **exclusive**. The scheduler tracks which CPUs and which
+  devices each VM holds, refuses a second claim, and does not count pinned CPUs as free for ordinary VMs.
+* The scheduler checks that the host has the CPUs, NUMA node, huge pages and devices before it sends
+  anything. A device claim is held while a command is in flight (reservations, §23.2).
+* A VM holding a passthrough device is excluded from live migration and from drain by migration (§23.5);
+  draining a host restarts it elsewhere, if its workload allows and a matching free device exists.
+* The VM page shows what it pins and which devices it holds; the host page shows which CPUs and devices
+  are free or taken.
+
+Later: mediated devices (vGPU through `mdev`) as a way to share one GPU between VMs.
+
+### 23.8 Connection type decides what is offered
+
+The agent normally runs on a **system** libvirt connection; a **session** one is the exception, for hosts
+where system is not possible. Capabilities follow the connection (`Svmm.Capabilities.gate/3`):
+
+* Session connections get **no** PCI or GPU passthrough (VFIO needs root), no CPU pinning that needs host
+  privileges, no graphical console relay and no system networks. The agent reports these as
+  unsupported, and the server also derives it from `connection_type`.
+* A host with both connections uses the system one for all of this (§21.9).
+* The scheduler never places a workload that needs one of these on a host that only has a session
+  connection, and never counts such a host's devices as available.
+* **What cannot be done is not offered.** Forms and pages leave the option out for a host where the gate is
+  `:no`, and with "Automatic" host they offer it only if some host of the cluster can do it. `:unknown`
+  (agent did not say) stays available and the agent has the last word, as today.
+
+**PXE** depends on the VM's network, not on the connection type. The server is external (SVMM does not run
+one and cannot check it). PXE is offered when the VM is attached to the LAN: a host bridge or macvtap on a
+system connection, or on a session connection only when the agent reports a working `qemu-bridge-helper`.
+A libvirt NAT network or session user-mode networking cannot reach an external PXE server, so PXE is not
+offered there. This needs the Create VM form to let the operator attach the VM to a host bridge (the agent
+reports the host's bridges) and the builder to put the network device first in the boot order. The host
+also needs the iPXE ROMs for QEMU (usually the `ipxe-qemu` package); the agent should report if they are
+missing.
