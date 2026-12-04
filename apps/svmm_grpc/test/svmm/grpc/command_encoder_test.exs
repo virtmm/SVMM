@@ -85,4 +85,31 @@ defmodule Svmm.Grpc.CommandEncoderTest do
     assert wire.source.kind == :KIND_ISO and wire.source.path == "/a.iso"
     assert wire.vnc and wire.serial
   end
+
+  test "create_network and network_action" do
+    assert {:ok, ev} =
+             encode(:create_network, %{
+               name: "lab",
+               mode: :isolated,
+               bridge: "",
+               address: "10.9.0.1/24",
+               dhcp: true,
+               autostart: true,
+               start: false
+             })
+
+    assert {:ok, %{name: "lab", mode: :MODE_ISOLATED, dhcp: true, autostart: true, start: false}} =
+             Events.parse_create_network(ev)
+
+    for {op, wire} <- [
+          start: :ACTION_START,
+          stop: :ACTION_STOP,
+          delete: :ACTION_DELETE,
+          autostart_on: :ACTION_AUTOSTART_ON,
+          autostart_off: :ACTION_AUTOSTART_OFF
+        ] do
+      assert {:ok, ev} = encode(:network_action, %{name: "lab", op: op})
+      assert {:ok, %{name: "lab", action: ^wire}} = Events.parse_network_action(ev)
+    end
+  end
 end

@@ -7,7 +7,8 @@ defmodule SvmmScheduler.Placement do
     * `:open_console` runs on the agent that owns the VM too. A VNC console needs a **system**
       connection (a user-level libvirt does not offer one we can relay); a serial console
       works on either, since it goes through libvirt and not a local socket.
-    * `:ping` and `:full_refresh` are about one agent, so the caller must name it
+    * `:ping`, `:full_refresh`, `:create_network` and `:network_action` are about one agent (its
+      libvirt connection), so the caller must name it
       (`agent_id`).
 
   Creating a VM has no owner yet: `choose_host/4` picks the host among the live ones.
@@ -15,7 +16,7 @@ defmodule SvmmScheduler.Placement do
   """
 
   @vm_actions [:start_vm, :stop_vm, :reboot_vm, :pause_vm, :resume_vm, :open_console]
-  @agent_actions [:ping, :full_refresh]
+  @agent_actions [:ping, :full_refresh, :create_network, :network_action]
 
   @doc "Actions that target an existing VM."
   @spec vm_actions() :: [atom()]

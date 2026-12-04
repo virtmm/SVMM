@@ -125,10 +125,11 @@ defmodule SvmmWeb.VmLive.Show do
   end
 
   # VNC needs a system connection (see SvmmScheduler.Placement); serial works on any.
-  defp console_available?(vm, :vnc),
+  @doc false
+  def console_available?(vm, :vnc),
     do: console_available?(vm, :serial) and vm.connection_type == :system
 
-  defp console_available?(vm, :serial),
+  def console_available?(vm, :serial),
     do: vm.alive? and vm.effective_state in [:running, :blocked]
 
   defp console_error(:console_unsupported),
@@ -283,6 +284,17 @@ defmodule SvmmWeb.VmLive.Show do
             >
               Console
             </button>
+            <a
+              :if={console_available?(@vm, :vnc)}
+              id="vm-action-console-window"
+              href={~p"/vms/#{@agent_id}/#{@uuid}/console"}
+              target="_blank"
+              rel="noopener"
+              phx-click="close_console"
+              class="rounded-md border border-primary/40 px-3 py-1 text-sm text-primary transition-colors hover:bg-primary/10"
+            >
+              Console in a new window
+            </a>
             <button
               :if={console_available?(@vm, :serial)}
               type="button"
@@ -366,14 +378,28 @@ defmodule SvmmWeb.VmLive.Show do
           >
             {if @console_kind == :serial, do: "Serial console", else: "Console"}
           </h2>
-          <button
-            type="button"
-            id="close-console"
-            phx-click="close_console"
-            class="rounded-md border border-base-300 px-2 py-1 text-sm hover:bg-base-200"
-          >
-            Close
-          </button>
+          <div class="flex items-center gap-2">
+            <%!-- The window opens its own console, so this one is closed. --%>
+            <a
+              :if={@console_kind == :vnc}
+              id="pop-out-console"
+              href={~p"/vms/#{@agent_id}/#{@uuid}/console"}
+              target="_blank"
+              rel="noopener"
+              phx-click="close_console"
+              class="rounded-md border border-base-300 px-2 py-1 text-sm hover:bg-base-200"
+            >
+              Open in a new window
+            </a>
+            <button
+              type="button"
+              id="close-console"
+              phx-click="close_console"
+              class="rounded-md border border-base-300 px-2 py-1 text-sm hover:bg-base-200"
+            >
+              Close
+            </button>
+          </div>
         </div>
         <div
           id={"vm-console-#{@console_session}"}

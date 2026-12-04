@@ -80,6 +80,12 @@ defmodule SvmmSchedulerTest do
     test "agent actions need the agent named" do
       assert {:ok, "a1"} = Placement.target(:ping, %{}, "a1", [])
       assert {:ok, "a1"} = Placement.target(:full_refresh, %{}, "a1", [])
+
+      for action <- [:create_network, :network_action] do
+        assert {:ok, "a1"} = Placement.target(action, %{name: "n"}, "a1", [])
+        assert {:error, :agent_required} = Placement.target(action, %{name: "n"}, nil, [])
+      end
+
       assert {:error, :agent_required} = Placement.target(:ping, %{}, nil, [])
     end
 
@@ -144,6 +150,36 @@ defmodule SvmmSchedulerTest do
           xml: "<domain/>"
         }
       })
+    end
+
+    test "network actions go to the agent they name", ctx do
+      agent = ctx.agent
+
+      assert {:ok, %{id: id, agent_id: ^agent}} =
+               SvmmScheduler.submit(:create_network, %{
+                 agent_id: agent,
+                 name: "lab",
+                 mode: :nat,
+                 address: "192.168.150.1/24",
+                 dhcp: true
+               })
+
+      assert_receive {:sent, ^agent,
+                      %{id: ^id, action: :create_network, params: %{name: "lab", dhcp: true}}}
+
+      assert {:ok, _} =
+               SvmmScheduler.submit(:network_action, %{agent_id: agent, name: "lab", op: :stop})
+
+      assert_receive {:sent, ^agent, %{action: :network_action, params: %{op: :stop}}}
+
+      # Without the agent named, or with a bad request, nothing is sent.
+      assert {:error, :agent_required} =
+               SvmmScheduler.submit(:network_action, %{name: "lab", op: :stop})
+
+      assert {:error, :invalid_params} =
+               SvmmScheduler.submit(:network_action, %{agent_id: agent, name: "lab", op: :nope})
+
+      refute_receive {:sent, _, _}
     end
 
     test "create_vm places the VM on a host and sends the agent the command", ctx do

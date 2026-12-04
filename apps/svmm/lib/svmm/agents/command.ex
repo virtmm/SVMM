@@ -17,6 +17,11 @@ defmodule Svmm.Agents.Command do
       defines a VM from raw libvirt XML, untouched. The result data has `vm_uuid` and `name`.
     * `:create_vm` - `spec` (a normalized `Svmm.Agents.VmSpec`), `start` (boolean, default `false`);
       the agent builds the XML and the disk itself. Same result data.
+    * `:create_network` - `name`, `mode` (`:nat`, `:isolated` or `:bridge`), `bridge`, `address` (CIDR),
+      `dhcp`, `autostart`, `start` (booleans, default `false`); defines a libvirt virtual network.
+      System connections only.
+    * `:network_action` - `name` and `op` (`:start`, `:stop`, `:delete`, `:autostart_on` or
+      `:autostart_off`); acts on a virtual network. Deleting an active one is refused by the agent.
     * `:full_refresh` - none; the agent resends registration, VMs and sync
 
   Build commands with `build/3`, which validates them. The `id` identifies the
@@ -38,6 +43,8 @@ defmodule Svmm.Agents.Command do
           | :open_console
           | :define_vm
           | :create_vm
+          | :create_network
+          | :network_action
           | :full_refresh
   @type t :: %__MODULE__{
           action: action() | atom() | String.t(),
@@ -55,9 +62,14 @@ defmodule Svmm.Agents.Command do
     :open_console,
     :define_vm,
     :create_vm,
+    :create_network,
+    :network_action,
     :full_refresh
   ]
   @max_xml 1_048_576
+  @network_modes [:nat, :isolated, :bridge]
+  @network_ops [:start, :stop, :delete, :autostart_on, :autostart_off]
+  @network_name ~r/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
   @vm_actions [:start_vm, :reboot_vm, :pause_vm, :resume_vm]
 
   @doc "The actions the protocol supports."
@@ -128,7 +140,46 @@ defmodule Svmm.Agents.Command do
     end
   end
 
+  defp normalize(:create_network, params) do
+    with {:ok, name} <- network_name(params),
+         mode when mode in @network_modes <- Map.get(params, :mode),
+         bridge when is_binary(bridge) <- Map.get(params, :bridge, ""),
+         address when is_binary(address) <- Map.get(params, :address, ""),
+         {:ok, flags} <- booleans(params, [:dhcp, :autostart, :start]) do
+      {:ok, Map.merge(%{name: name, mode: mode, bridge: bridge, address: address}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:network_action, params) do
+    with {:ok, name} <- network_name(params),
+         op when op in @network_ops <- Map.get(params, :op) do
+      {:ok, %{name: name, op: op}}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
   defp normalize(:full_refresh, _params), do: {:ok, %{}}
+
+  defp network_name(params) do
+    case Map.get(params, :name) do
+      name when is_binary(name) ->
+        if Regex.match?(@network_name, name), do: {:ok, name}, else: {:error, :invalid_params}
+
+      _ ->
+        {:error, :invalid_params}
+    end
+  end
+
+  defp booleans(params, keys) do
+    values = for key <- keys, do: {key, Map.get(params, key, false)}
+
+    if Enum.all?(values, fn {_key, value} -> is_boolean(value) end),
+      do: {:ok, Map.new(values)},
+      else: {:error, :invalid_params}
+  end
 
   defp vm_uuid(params) do
     case Map.get(params, :vm_uuid) do

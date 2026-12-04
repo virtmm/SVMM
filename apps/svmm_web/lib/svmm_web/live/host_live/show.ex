@@ -1,9 +1,37 @@
 defmodule SvmmWeb.HostLive.Show do
-  @moduledoc "One host: hardware, connections, VMs and cluster assignment."
+  @moduledoc """
+  One host: hardware, connections, VMs, cluster assignment, and its virtual networks and storage
+  pools.
+
+  The networks of a system connection can be managed here: create, start, stop, delete and
+  set autostart. Each goes through the scheduler (`SvmmScheduler.submit/2`) to the connection
+  it was asked of, and the page reports the agent's answer from `Svmm.Agents.Commands.topic/0`.
+  A session connection has no virtual networks to manage, so it gets no controls.
+  """
   use SvmmWeb, :live_view
 
-  alias Svmm.Inventory
+  alias Svmm.Agents.Commands
+  alias Svmm.{Inventory, VmDevices}
   alias SvmmWeb.Format
+
+  @network_ops %{
+    "start" => :start,
+    "stop" => :stop,
+    "delete" => :delete,
+    "autostart_on" => :autostart_on,
+    "autostart_off" => :autostart_off
+  }
+  @network_modes %{"nat" => :nat, "isolated" => :isolated, "bridge" => :bridge}
+  @network_defaults %{
+    "name" => "",
+    "mode" => "nat",
+    "address" => "",
+    "bridge" => "",
+    "dhcp" => "true",
+    "autostart" => "true",
+    "start" => "true"
+  }
+  @network_actions [:create_network, :network_action]
 
   @impl true
   def mount(%{"uuid" => uuid}, _session, socket) do
@@ -12,12 +40,49 @@ defmodule SvmmWeb.HostLive.Show do
         {:ok, socket |> put_flash(:error, "Host not found") |> push_navigate(to: ~p"/hosts")}
 
       _host ->
-        {:ok, socket |> assign(:uuid, uuid) |> assign(:page_title, "Host") |> load()}
+        if connected?(socket), do: Phoenix.PubSub.subscribe(Svmm.PubSub, Commands.topic())
+
+        {:ok,
+         socket
+         |> assign(:uuid, uuid)
+         |> assign(:page_title, "Host")
+         |> assign(:network_form, to_form(@network_defaults, as: :network))
+         |> load()}
     end
   end
 
   @impl true
   def handle_info(:reload, socket), do: {:noreply, load(socket)}
+
+  # What the agent answered to a network command asked from this page.
+  def handle_info({:command_updated, %{action: action, status: status} = record}, socket)
+      when action in @network_actions and status != :pending do
+    if own_connection?(socket, record.agent_id) do
+      {:noreply, network_flash(socket, record)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info(_other, socket), do: {:noreply, socket}
+
+  defp network_flash(socket, %{status: :ok}), do: put_flash(socket, :info, "Network updated.")
+
+  defp network_flash(socket, record),
+    do: put_flash(socket, :error, "Network: " <> failure_text(record))
+
+  defp failure_text(%{status: :timeout}), do: "the agent did not answer in time."
+
+  defp failure_text(%{result: result}) do
+    code = result |> Map.get(:error_code) |> to_string() |> String.replace("_", " ")
+
+    case Map.get(result, :message) do
+      msg when msg in [nil, ""] -> code
+      msg -> if code == "", do: msg, else: "#{code}: #{msg}"
+    end
+  end
+
+  defp failure_text(_record), do: "the command failed."
 
   @impl true
   def handle_event("assign", %{"cluster_id" => cluster_id}, socket) do
@@ -28,6 +93,100 @@ defmodule SvmmWeb.HostLive.Show do
       {:error, _} -> {:noreply, put_flash(socket, :error, "Could not assign the host")}
     end
   end
+
+  def handle_event("network", %{"agent" => agent, "name" => name, "op" => op}, socket) do
+    with true <- manageable?(socket, agent),
+         {:ok, op} <- Map.fetch(@network_ops, op) do
+      submit_network(socket, :network_action, %{agent_id: agent, name: name, op: op})
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That network action is not available.")}
+    end
+  end
+
+  def handle_event("create_network", %{"network" => params}, socket) do
+    agent = params["agent"]
+
+    with true <- manageable?(socket, agent),
+         {:ok, mode} <- Map.fetch(@network_modes, params["mode"]) do
+      submit_network(
+        assign(socket, :network_form, to_form(Map.delete(params, "agent"), as: :network)),
+        :create_network,
+        %{
+          agent_id: agent,
+          name: String.trim(params["name"] || ""),
+          mode: mode,
+          bridge: String.trim(params["bridge"] || ""),
+          address: String.trim(params["address"] || ""),
+          dhcp: params["dhcp"] == "true",
+          autostart: params["autostart"] == "true",
+          start: params["start"] == "true"
+        }
+      )
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That network action is not available.")}
+    end
+  end
+
+  defp submit_network(socket, action, params) do
+    case SvmmScheduler.submit(action, params) do
+      {:ok, _} ->
+        {:noreply, put_flash(socket, :info, "Sent to the agent.")}
+
+      {:error, :invalid_params} ->
+        {:noreply, put_flash(socket, :error, "The request is not valid: check the name.")}
+
+      {:error, reason} when reason in [:not_connected, :no_transport] ->
+        {:noreply, put_flash(socket, :error, "The agent of this connection is not connected.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "The request was not sent (#{inspect(reason)}).")}
+    end
+  end
+
+  # Networks are managed through a system connection that is up and has libvirt working.
+  defp manageable?(socket, agent_id) do
+    case Enum.find(socket.assigns.host.connections, &(&1.agent_id == agent_id)) do
+      nil -> false
+      conn -> manage?(conn)
+    end
+  end
+
+  defp manage?(conn),
+    do: conn.connection_type == :system and conn.alive? and conn.libvirt_status == :ok
+
+  defp own_connection?(socket, agent_id),
+    do: Enum.any?(socket.assigns.host.connections, &(&1.agent_id == agent_id))
+
+  # Network name => how many VMs of this connection use it, and how many of those run. A VM
+  # uses a network through an interface on it, or on its bridge.
+  defp network_users(vms, conn) do
+    nets = conn.resources.networks
+
+    vms
+    |> Enum.filter(&(&1.agent_id == conn.agent_id))
+    |> Enum.flat_map(fn vm ->
+      case VmDevices.parse(vm.xml) do
+        {:ok, %{interfaces: interfaces}} ->
+          for net <- nets, Enum.any?(interfaces, &uses?(&1, net)), do: {net.name, vm}
+
+        _ ->
+          []
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.new(fn {name, users} ->
+      {name, %{total: length(users), running: Enum.count(users, &running?/1)}}
+    end)
+  end
+
+  defp uses?(%{type: "network", source: source}, net), do: source == net.name
+
+  defp uses?(%{type: "bridge", source: source}, net),
+    do: source != "" and source == net.bridge
+
+  defp uses?(_interface, _net), do: false
+
+  defp running?(vm), do: vm.alive? and vm.effective_state in [:running, :blocked]
 
   defp load(socket) do
     now = DateTime.utc_now()
@@ -310,7 +469,18 @@ defmodule SvmmWeb.HostLive.Show do
             user={conn.user}
           />
         </h2>
-        <.networks_table id={"networks-#{conn.agent_id}"} networks={conn.resources.networks} />
+        <.networks_table
+          id={"networks-#{conn.agent_id}"}
+          networks={conn.resources.networks}
+          agent_id={if manage?(conn), do: conn.agent_id}
+          users={network_users(@vms, conn)}
+        />
+        <.network_form
+          :if={manage?(conn)}
+          id={"network-create-#{conn.agent_id}"}
+          agent_id={conn.agent_id}
+          form={@network_form}
+        />
 
         <h2 class="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
           Storage pools

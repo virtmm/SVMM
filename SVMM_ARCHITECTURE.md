@@ -1282,6 +1282,8 @@ Commands (server → agent) and their result (agent → server):
 | `io.svmm.command.resume_vm.v1` | server → agent | `ResumeVmCommand` (`vm_uuid`) | `:resume_vm`, `%{vm_uuid}` |
 | `io.svmm.command.define_vm.v1` | server → agent | `DefineVmCommand` (`xml`, `start`) | `:define_vm`, `%{xml, start}` |
 | `io.svmm.command.create_vm.v1` | server → agent | `CreateVmCommand` (`VmSpec`, `start`) | `:create_vm`, `%{spec, start}` (`spec` is a normalized `Svmm.Agents.VmSpec` map) |
+| `io.svmm.command.create_network.v1` | server → agent | `CreateNetworkCommand` (name, mode, bridge, address, dhcp, autostart, start) | `:create_network`, `%{name, mode, bridge, address, dhcp, autostart, start}` |
+| `io.svmm.command.network_action.v1` | server → agent | `NetworkActionCommand` (name, action) | `:network_action`, `%{name, op}` with `op` one of `:start :stop :delete :autostart_on :autostart_off` |
 | `io.svmm.command.full_refresh.v1` | server → agent | `FullRefreshCommand` | `:full_refresh`, `%{}` |
 | `io.svmm.command.result.v1` | agent → server | `CommandResult` (`status`, `error_code`, `message`, `data`); `correlationid` = command id | `kind: :command_result`, `payload: %{command_id, status, error_code, message, data}` |
 
@@ -1568,6 +1570,7 @@ Rules:
 * Limits: 5 sessions per user, 20 per agent. No console credential is persisted; a VNC password set in
   libvirt is asked for in the browser and sent straight to the VNC server.
 * Serial console: same session and tunnel, `kind: :serial`. The agent opens the first `<console type="pty">` with `virDomainOpenConsole` when it accepts the command, so "ok" means the console exists and is free (libvirt allows one client). It works on session connections too. The browser side is xterm.js (vendored). Adding a pty console to a VM that has none is not done.
+* Inline or in a window of its own: the console appears inline on the VM page, and "Open in a new window" (in the panel, and as a button on the page) opens `/vms/:agent_id/:uuid/console` (`SvmmWeb.VmLive.Console`) and closes the inline console. The window shows only the VNC screen, scaled to the window, so the operator resizes the window to resize the console. It opens its own session when it connects, reports a refusal from the agent, and closes the session when the window goes away. Serial has no window of its own yet.
 * Not done: VNC on session (user-level) connections, backpressure on the relay.
 
 ### 21.9 Usage and capability gates
@@ -1611,7 +1614,24 @@ first, because a session connection sees different ones.
 interfaces from the raw domain XML already stored with the VM (`:xmerl`, documents with a DOCTYPE or
 ENTITY are refused). The VM page shows them, or says the XML could not be read.
 
-* Not done: volumes per pool, disk usage, managing networks and pools.
+* Not done: volumes per pool, disk usage, managing storage pools (networks: see 21.11).
+
+### 21.11 Managing virtual networks
+
+`create_network` and `network_action` (see the event table in §21) manage the virtual networks of a **system**
+connection. The host page offers them on that connection only: start or stop, delete (only when stopped),
+autostart on or off, and a form to create a network (NAT, isolated, or a bridge to an existing host
+bridge). Requests go through `SvmmScheduler.submit/2` with the agent named; the server checks that the agent
+belongs to the host shown, is a live system connection with libvirt working, and the command's
+parameters, before anything is sent. After a network command the agent sends `host_resources` again, so
+the page updates without waiting for the minute timer.
+
+The host page also shows, for each network, how many VMs use it (from the interfaces in their XML, by
+network name or by bridge) and asks for confirmation before stopping a network that running VMs use, or
+deleting one that any VM uses. The agent refuses to delete an active network.
+
+Not done: editing a network (address, DHCP range, static DHCP hosts), IPv6, port forwards, and the same for
+storage pools.
 
 ## 23. Desired state, placement and failover (design, not implemented)
 
@@ -1752,6 +1772,27 @@ Placement and bookkeeping:
   are free or taken.
 
 Later: mediated devices (vGPU through `mdev`) as a way to share one GPU between VMs.
+
+**SAP host monitoring (`vhostmd`).** SAP requires the guest to see metrics of the host it runs on, which on
+KVM `vhostmd` provides: a daemon on the host that collects host metrics and hands them to each guest, for
+the guest to read (`vm-dump-metrics`). SAP's rule for the libvirt XML is that the **domain XML builder must
+configure a communication channel into the guest**, preferably a **virtio-serial UNIX channel**:
+
+    <channel type='unix'><target type='virtio' name='org.github.vhostmd.1'/></channel>
+
+or else a **read-only shared-memory virtual disk**. To support it:
+
+* The VM spec has an option "vhostmd metrics". The builder (`internal/domainxml`) then adds the channel
+  above, named `org.github.vhostmd.1`; libvirt picks the socket path and `vhostmd` finds it in the domain.
+  The read-only shared-memory disk is the fallback, used only when the channel cannot be.
+* The agent reports whether `vhostmd` is installed and running, next to the other available tools. This is
+  a gate: `Svmm.Capabilities` answers `:no` on a host without it, and a VM that asks for it is not placed there.
+* A VM defined from raw XML is passed to libvirt untouched, so the page tells the operator when an SAP
+  workload's XML has neither the channel nor the disk.
+* The VM page shows that the channel is attached.
+* SVMM does not install or configure `vhostmd`; the host setup is documented.
+* It adds a host dependency to a pinned workload, so a "SAP" profile (pinning, NUMA, huge pages,
+  `host-passthrough`, vhostmd) is offered only on hosts that can do all of it.
 
 ### 23.8 Connection type decides what is offered
 

@@ -43,6 +43,7 @@ defmodule SvmmWeb.Router do
       live "/vms", VmLive.Index
       live "/vms/new", VmLive.New
       live "/vms/:agent_id/:uuid", VmLive.Show
+      live "/vms/:agent_id/:uuid/console", VmLive.Console
     end
   end
 

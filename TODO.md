@@ -57,7 +57,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 4. Networking & Storage Management
 
-- [ ] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
+- [x] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
 - [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
 - [ ] VM NICs: add, edit, remove, plug/unplug, user-mode port forwards *(spec: `network.md` §3, §4)*
 - [ ] Storage pools: list, create, activate, deactivate, delete, refresh *(spec: `storage.md` §2)*
@@ -74,6 +74,8 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [x] Server: single-use console session tokens (`Svmm.Console`), owner check, WebSocket bridge (`SvmmWeb.ConsoleSocket`)
   - [x] Agent: `open_console` command, VNC endpoint from the domain XML (unix socket or loopback only), relay
   - [x] UI: noVNC (vendored 1.5.0) in a LiveView hook; Console button on the VM page
+  - [x] VNC console inline, with the option to open it in a window of its own (`/vms/:agent_id/:uuid/console`, "Open in a new window"), which closes the inline one, so it can be resized; the picture scales with the window
+  - [ ] Serial console in its own window too
   - [ ] Try it with a real browser and libvirt (the byte path is tested end to end with a WebSocket client and a fake VNC server, not with noVNC)
   - [ ] Console on *session* connections (they often use a TCP port on localhost; refused for now)
   - [ ] Backpressure on the relay (a slow browser lets bytes queue in the process mailbox)
@@ -106,6 +108,13 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] VM spec and XML builder: PCI and GPU passthrough (`hostdev`, VFIO, SR-IOV), IOMMU group aware; by PCI address when pinned, by device class and count when cluster-managed
 - [ ] Exclusive CPU and device accounting in the scheduler; CPU pinning and NUMA force a pinned workload (SAP), passthrough works in both modes but excludes the VM from live migration
 - [ ] UI: pinning and passthrough in Create VM; held CPUs and devices on the VM and host pages
+- [ ] SAP host monitoring with `vhostmd` (mandatory for SAP). SAP's rule for the libvirt XML: the domain XML builder must configure a communication channel into the guest, preferably a **virtio-serial UNIX channel** (`<channel type='unix'><target type='virtio' name='org.github.vhostmd.1'/></channel>`), or else a **read-only shared-memory virtual disk**
+  - [ ] Domain XML builder (`internal/domainxml`): VM spec option "vhostmd metrics" that adds the virtio-serial unix channel named `org.github.vhostmd.1` (libvirt chooses the socket path); the read-only shared-memory disk as the alternative, chosen only when the channel cannot be used
+  - [ ] Agent reports whether `vhostmd` is installed and running (an entry in the host's available tools, and a capability gate)
+  - [ ] A VM that asks for it is not placed on a host without a running `vhostmd`; the VM page shows the channel is attached
+  - [ ] `define_vm` with raw XML: tell the operator when an SAP workload's XML lacks the channel or the disk
+  - [ ] SVMM does not install or configure `vhostmd`; document the host setup
+- [ ] A "SAP" VM profile that sets what SAP needs in one choice: pinned workload, CPU pinning and NUMA, huge pages, `host-passthrough`, vhostmd metrics (shown only on hosts that can do all of it)
 - [ ] Hide, not disable, options a host cannot do (UEFI and PXE are shown disabled today); offer them under "Automatic" only if a host of the cluster can
 - [ ] PXE by network attachment, not connection type: attach a VM to a host bridge (agent reports bridges, `qemu-bridge-helper` and iPXE ROMs), network first in boot order; gate PXE on that
 

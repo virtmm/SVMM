@@ -7,7 +7,7 @@ defmodule Svmm.Grpc.CommandEncoder do
   """
 
   alias Io.Cloudevents.V1.CloudEvent
-  alias Svmm.Agent.V1.VmSpec
+  alias Svmm.Agent.V1.{CreateNetworkCommand, VmSpec}
   alias Svmm.Agents.Command
   alias SvmmProto.Events
 
@@ -43,6 +43,23 @@ defmodule Svmm.Grpc.CommandEncoder do
   def to_cloud_event(%Command{id: id, action: :create_vm, params: %{spec: spec} = params}),
     do: {:ok, Events.new_create_vm(id, to_proto_spec(spec), Map.get(params, :start, false))}
 
+  def to_cloud_event(%Command{id: id, action: :create_network, params: params}) do
+    cmd = %CreateNetworkCommand{
+      name: params.name,
+      mode: network_mode(params.mode),
+      bridge: params.bridge,
+      address: params.address,
+      dhcp: params.dhcp,
+      autostart: params.autostart,
+      start: params.start
+    }
+
+    {:ok, Events.new_create_network(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :network_action, params: %{name: name, op: op}}),
+    do: {:ok, Events.new_network_action(id, name, network_op(op))}
+
   def to_cloud_event(%Command{id: id, action: :full_refresh}),
     do: {:ok, Events.new_full_refresh(id)}
 
@@ -68,6 +85,16 @@ defmodule Svmm.Grpc.CommandEncoder do
       serial: spec.serial
     }
   end
+
+  defp network_mode(:nat), do: :MODE_NAT
+  defp network_mode(:isolated), do: :MODE_ISOLATED
+  defp network_mode(:bridge), do: :MODE_BRIDGE
+
+  defp network_op(:start), do: :ACTION_START
+  defp network_op(:stop), do: :ACTION_STOP
+  defp network_op(:delete), do: :ACTION_DELETE
+  defp network_op(:autostart_on), do: :ACTION_AUTOSTART_ON
+  defp network_op(:autostart_off), do: :ACTION_AUTOSTART_OFF
 
   defp firmware(:uefi), do: :FIRMWARE_UEFI
   defp firmware(_bios), do: :FIRMWARE_BIOS

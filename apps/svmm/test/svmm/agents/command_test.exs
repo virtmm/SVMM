@@ -14,6 +14,8 @@ defmodule Svmm.Agents.CommandTest do
              :open_console,
              :define_vm,
              :create_vm,
+             :create_network,
+             :network_action,
              :full_refresh
            ]
   end
@@ -90,6 +92,69 @@ defmodule Svmm.Agents.CommandTest do
     assert {:error, :unknown_action} = Command.build("c1", "start_vm", %{})
     assert {:error, :invalid_params} = Command.build("c1", :ping, "not a map")
     assert {:error, :invalid_params} = Command.build(nil, :ping, %{})
+  end
+
+  describe "virtual networks" do
+    test "create_network is normalized, booleans default to false" do
+      assert {:ok,
+              %{
+                params: %{
+                  name: "lab",
+                  mode: :nat,
+                  bridge: "",
+                  address: "192.168.150.1/24",
+                  dhcp: false,
+                  autostart: false,
+                  start: false
+                }
+              }} =
+               Command.build("c", :create_network, %{
+                 name: "lab",
+                 mode: :nat,
+                 address: "192.168.150.1/24"
+               })
+
+      assert {:ok, %{params: %{mode: :bridge, bridge: "br0", start: true}}} =
+               Command.build("c", :create_network, %{
+                 name: "lan",
+                 mode: :bridge,
+                 bridge: "br0",
+                 start: true
+               })
+    end
+
+    test "create_network refuses what the agent would" do
+      for bad <- [
+            %{mode: :nat},
+            %{name: "", mode: :nat},
+            %{name: "a b", mode: :nat},
+            %{name: "../x", mode: :nat},
+            %{name: "lab"},
+            %{name: "lab", mode: :weird},
+            %{name: "lab", mode: "nat"},
+            %{name: "lab", mode: :nat, address: 5},
+            %{name: "lab", mode: :nat, bridge: 5},
+            %{name: "lab", mode: :nat, dhcp: "yes"}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :create_network, bad), inspect(bad)
+      end
+    end
+
+    test "network_action needs a name and a known op" do
+      for op <- [:start, :stop, :delete, :autostart_on, :autostart_off] do
+        assert {:ok, %{params: %{name: "lab", op: ^op}}} =
+                 Command.build("c", :network_action, %{name: "lab", op: op})
+      end
+
+      for bad <- [
+            %{op: :start},
+            %{name: "lab"},
+            %{name: "lab", op: :explode},
+            %{name: 1, op: :stop}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :network_action, bad), inspect(bad)
+      end
+    end
   end
 
   describe "define_vm and create_vm" do

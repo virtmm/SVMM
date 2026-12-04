@@ -6,11 +6,17 @@ defmodule SvmmWeb.ResourceComponents do
   use Phoenix.Component
 
   import SvmmWeb.InventoryComponents, only: [empty_state: 1, usage_bar: 1]
+  import SvmmWeb.CoreComponents, only: [input: 1]
 
   alias SvmmWeb.Format
 
   attr :id, :string, required: true
   attr :networks, :list, required: true
+  # With `agent_id` set, the table has the buttons to start, stop, delete and set autostart
+  # of each network, and sends them as "network" events.
+  attr :agent_id, :string, default: nil
+  # Network name => %{total: VMs using it, running: how many of them run}.
+  attr :users, :map, default: %{}
 
   def networks_table(assigns) do
     ~H"""
@@ -25,6 +31,8 @@ defmodule SvmmWeb.ResourceComponents do
             <th class="px-4 py-2">Bridge</th>
             <th class="px-4 py-2">Address</th>
             <th class="px-4 py-2">DHCP</th>
+            <th :if={@agent_id} class="px-4 py-2 text-right">VMs</th>
+            <th :if={@agent_id} class="px-4 py-2 text-right">Actions</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-base-300">
@@ -35,10 +43,148 @@ defmodule SvmmWeb.ResourceComponents do
             <td class="px-4 py-2 font-mono text-xs">{blank(net.bridge)}</td>
             <td class="px-4 py-2 font-mono text-xs">{blank(net.address)}</td>
             <td class="px-4 py-2">{if net.dhcp, do: "yes", else: "no"}</td>
+            <td :if={@agent_id} class="px-4 py-2 text-right">
+              {users(@users, net.name).total}
+            </td>
+            <td :if={@agent_id} class="px-4 py-2 text-right">
+              <div class="flex justify-end gap-1">
+                <.net_button
+                  :if={!net.active}
+                  id={"#{@id}-#{net.name}-start"}
+                  agent_id={@agent_id}
+                  net={net.name}
+                  op="start"
+                >
+                  Start
+                </.net_button>
+                <.net_button
+                  :if={net.active}
+                  id={"#{@id}-#{net.name}-stop"}
+                  agent_id={@agent_id}
+                  net={net.name}
+                  op="stop"
+                  confirm={stop_warning(users(@users, net.name), net.name)}
+                >
+                  Stop
+                </.net_button>
+                <.net_button
+                  id={"#{@id}-#{net.name}-autostart"}
+                  agent_id={@agent_id}
+                  net={net.name}
+                  op={if net.autostart, do: "autostart_off", else: "autostart_on"}
+                >
+                  {if net.autostart, do: "Autostart off", else: "Autostart on"}
+                </.net_button>
+                <.net_button
+                  :if={!net.active}
+                  id={"#{@id}-#{net.name}-delete"}
+                  agent_id={@agent_id}
+                  net={net.name}
+                  op="delete"
+                  confirm={delete_warning(users(@users, net.name), net.name)}
+                  danger
+                >
+                  Delete
+                </.net_button>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>
     </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :agent_id, :string, required: true
+  attr :net, :string, required: true
+  attr :op, :string, required: true
+  attr :confirm, :string, default: nil
+  attr :danger, :boolean, default: false
+  slot :inner_block, required: true
+
+  defp net_button(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      phx-click="network"
+      phx-value-agent={@agent_id}
+      phx-value-name={@net}
+      phx-value-op={@op}
+      data-confirm={@confirm}
+      class={[
+        "rounded-md border px-2 py-0.5 text-xs transition-colors",
+        if(@danger,
+          do: "border-error/40 text-error hover:bg-error/10",
+          else: "border-base-300 hover:bg-base-200"
+        )
+      ]}
+    >
+      {render_slot(@inner_block)}
+    </button>
+    """
+  end
+
+  defp users(users, name), do: Map.get(users, name, %{total: 0, running: 0})
+
+  defp stop_warning(%{running: 0}, _name), do: nil
+
+  defp stop_warning(%{running: n}, name),
+    do: "#{n} running VM(s) use the network #{name}. Stopping it cuts their network. Stop it?"
+
+  defp delete_warning(%{total: 0}, name), do: "Delete the network #{name}?"
+
+  defp delete_warning(%{total: n}, name),
+    do: "#{n} VM(s) use the network #{name} and will not start without it. Delete it?"
+
+  attr :id, :string, required: true
+  attr :agent_id, :string, required: true
+  attr :form, :any, required: true, doc: "a `to_form/2` of the network params, named `network`"
+
+  @doc "The form that defines a virtual network; it sends a \"create_network\" event."
+  def network_form(assigns) do
+    ~H"""
+    <details id={@id} class="mt-3 rounded-xl border border-base-300 p-3">
+      <summary class="cursor-pointer text-sm font-medium">Create a network</summary>
+      <.form
+        for={@form}
+        id={"#{@id}-form"}
+        phx-submit="create_network"
+        class="mt-3 grid gap-x-4 sm:grid-cols-2"
+      >
+        <.input field={@form[:agent]} type="hidden" value={@agent_id} />
+        <.input field={@form[:name]} label="Name" autocomplete="off" required />
+        <.input
+          field={@form[:mode]}
+          type="select"
+          label="Type"
+          options={[
+            {"NAT (guests reach the outside through the host)", "nat"},
+            {"Isolated (guests only reach each other)", "isolated"},
+            {"Bridge to an existing host bridge", "bridge"}
+          ]}
+        />
+        <.input
+          field={@form[:address]}
+          label="Address (NAT and isolated)"
+          placeholder="192.168.150.1/24"
+        />
+        <.input field={@form[:bridge]} label="Bridge (bridge type, or a name for the new one)" />
+        <div class="flex flex-wrap items-center gap-x-6 sm:col-span-2">
+          <.input field={@form[:dhcp]} type="checkbox" label="DHCP" />
+          <.input field={@form[:autostart]} type="checkbox" label="Autostart" />
+          <.input field={@form[:start]} type="checkbox" label="Start now" />
+          <button
+            type="submit"
+            id={"#{@id}-submit"}
+            class="ml-auto rounded-md border border-primary bg-primary px-3 py-1 text-sm text-primary-content"
+          >
+            Create network
+          </button>
+        </div>
+      </.form>
+    </details>
     """
   end
 
