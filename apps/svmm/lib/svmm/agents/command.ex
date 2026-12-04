@@ -7,6 +7,10 @@ defmodule Svmm.Agents.Command do
     * `:ping` - `echo` (string, optional); the agent echoes it back
     * `:start_vm` - `vm_uuid` (required)
     * `:stop_vm` - `vm_uuid` (required), `force` (boolean, default `false`)
+    * `:delete_vm` - `vm_uuid` (required), `remove_storage` (boolean, default `false`) and `remove_paths` (a list of image paths, which
+      wins over `remove_storage`); destroys the VM
+      and removes its definition, and the disk images only it uses when asked. The result data
+      has `removed` and `kept` (comma separated paths).
     * `:reboot_vm` - `vm_uuid` (required); graceful reboot of a running VM
     * `:pause_vm` - `vm_uuid` (required); suspends a running VM in memory
     * `:resume_vm` - `vm_uuid` (required); resumes a paused VM
@@ -37,6 +41,7 @@ defmodule Svmm.Agents.Command do
           :ping
           | :start_vm
           | :stop_vm
+          | :delete_vm
           | :reboot_vm
           | :pause_vm
           | :resume_vm
@@ -56,6 +61,7 @@ defmodule Svmm.Agents.Command do
     :ping,
     :start_vm,
     :stop_vm,
+    :delete_vm,
     :reboot_vm,
     :pause_vm,
     :resume_vm,
@@ -103,6 +109,22 @@ defmodule Svmm.Agents.Command do
     with {:ok, uuid} <- vm_uuid(params),
          force when is_boolean(force) <- Map.get(params, :force, false) do
       {:ok, %{vm_uuid: uuid, force: force}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:delete_vm, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         remove when is_boolean(remove) <- Map.get(params, :remove_storage, false),
+         true <- paths?(Map.get(params, :remove_paths, [])) do
+      {:ok,
+       %{
+         vm_uuid: uuid,
+         remove_storage: remove,
+         remove_paths: Map.get(params, :remove_paths, [])
+       }}
     else
       {:error, _} = error -> error
       _ -> {:error, :invalid_params}
@@ -180,6 +202,16 @@ defmodule Svmm.Agents.Command do
       do: {:ok, Map.new(values)},
       else: {:error, :invalid_params}
   end
+
+  # Absolute image paths, a bounded number of them, with nothing odd in them.
+  defp paths?(paths) when is_list(paths) and length(paths) <= 64 do
+    Enum.all?(paths, fn path ->
+      is_binary(path) and byte_size(path) in 2..4096 and String.starts_with?(path, "/") and
+        not String.contains?(path, [<<0>>, "\n"])
+    end)
+  end
+
+  defp paths?(_other), do: false
 
   defp vm_uuid(params) do
     case Map.get(params, :vm_uuid) do

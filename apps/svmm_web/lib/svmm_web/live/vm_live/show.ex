@@ -49,6 +49,13 @@ defmodule SvmmWeb.VmLive.Show do
          socket
          |> assign(agent_id: agent_id, uuid: uuid, page_title: "VM")
          |> assign(console_session: nil, console_command: nil, console_kind: :vnc)
+         |> assign(editing?: false, edit_form: nil, edit_command: nil, edit_error: nil)
+         |> assign(
+           confirm_delete?: false,
+           delete_form: nil,
+           delete_command: nil,
+           delete_disks: []
+         )
          |> stream(:commands, [])
          |> load()
          |> load_commands()}
@@ -58,13 +65,114 @@ defmodule SvmmWeb.VmLive.Show do
   @impl true
   def handle_info(:reload, socket), do: {:noreply, load(socket)}
 
-  def handle_info({:command_updated, %{agent_id: agent_id, params: params} = record}, socket) do
+  # The agent's answer to a saved XML edit.
+  def handle_info({:command_updated, %{id: id, status: status} = record}, socket)
+      when status != :pending do
+    cond do
+      id == socket.assigns.edit_command -> {:noreply, edit_result(socket, record)}
+      id == socket.assigns.delete_command -> {:noreply, delete_result(socket, record)}
+      true -> other_update(record, socket)
+    end
+  end
+
+  def handle_info({:command_updated, record}, socket), do: other_update(record, socket)
+
+  defp other_update(%{agent_id: agent_id, params: params} = record, socket) do
     if agent_id == socket.assigns.agent_id and Map.get(params, :vm_uuid) == socket.assigns.uuid do
       {:noreply, socket |> load_commands() |> console_result(record)}
     else
       {:noreply, socket}
     end
   end
+
+  defp delete_result(socket, %{status: :ok} = record) do
+    data = get_in(record, [:result, :data]) || %{}
+
+    socket
+    |> put_flash(:info, deleted_text(socket.assigns.vm.name, data))
+    |> push_navigate(to: ~p"/vms")
+  end
+
+  defp delete_result(socket, record) do
+    socket
+    |> assign(delete_command: nil)
+    |> put_flash(:error, "The VM was not deleted: " <> (failure_text(record) || "no answer."))
+  end
+
+  # The file disks of the VM for the delete dialog. What only this VM uses is checked; a CD-ROM
+  # or ISO, a read-only or shareable image are shown unchecked; an image another VM of the
+  # same host uses cannot be picked.
+  defp delete_disks(vm) do
+    others =
+      Inventory.list_vms()
+      |> Enum.filter(&(&1.agent_id == vm.agent_id and &1.uuid != vm.uuid))
+      |> Enum.flat_map(fn other ->
+        case Svmm.VmDevices.parse(other.xml) do
+          {:ok, %{disks: disks}} -> for d <- disks, d.source != "", do: {d.source, other.name}
+          _ -> []
+        end
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    case Svmm.VmDevices.parse(vm.xml) do
+      {:ok, %{disks: disks}} ->
+        for d <- disks, d.type == "file", d.source != "" do
+          users = Map.get(others, d.source, [])
+
+          %{
+            path: d.source,
+            target: d.target,
+            checked?: users == [] and d.device == "disk" and not d.readonly? and not d.shareable?,
+            taken?: users != [],
+            note: delete_note(d, users)
+          }
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp delete_note(_disk, [_ | _] = users), do: "used by #{Enum.join(users, ", ")}: it stays"
+  defp delete_note(%{device: device}, _) when device != "disk", do: "CD-ROM or floppy"
+  defp delete_note(%{readonly?: true}, _), do: "read-only"
+  defp delete_note(%{shareable?: true}, _), do: "shareable"
+  defp delete_note(_disk, _users), do: "only this VM uses it"
+
+  defp deleted_text(name, data) do
+    removed = paths(data["removed"])
+    kept = paths(data["kept"])
+
+    ["#{name} was deleted."]
+    |> then(
+      &if(removed == [], do: &1, else: &1 ++ ["Disks removed: #{Enum.join(removed, ", ")}."])
+    )
+    |> then(&if(kept == [], do: &1, else: &1 ++ ["Disks kept: #{Enum.join(kept, ", ")}."]))
+    |> Enum.join(" ")
+  end
+
+  defp paths(value) when value in [nil, ""], do: []
+  defp paths(value), do: String.split(value, ",", trim: true)
+
+  defp edit_result(socket, %{status: :ok}) do
+    note =
+      if running?(socket.assigns.vm),
+        do: "XML saved. It applies the next time the VM starts.",
+        else: "XML saved."
+
+    socket
+    |> assign(editing?: false, edit_form: nil, edit_command: nil, edit_error: nil)
+    |> put_flash(:info, note)
+  end
+
+  defp edit_result(socket, record) do
+    assign(socket,
+      edit_command: nil,
+      edit_error: "The agent did not accept the XML: " <> (failure_text(record) || "no answer.")
+    )
+  end
+
+  defp running?(vm), do: vm.alive? and vm.effective_state in [:running, :blocked, :paused]
 
   # The agent refused to open the console (VM off, no VNC, ...): close the panel and say why.
   defp console_result(socket, %{id: id, action: :open_console, status: status} = record)
@@ -109,6 +217,79 @@ defmodule SvmmWeb.VmLive.Show do
   def handle_event("console_ended", _params, socket),
     do: {:noreply, assign(socket, console_session: nil, console_command: nil)}
 
+  def handle_event("ask_delete", _params, socket) do
+    if socket.assigns.vm.alive? and not socket.assigns.removed? do
+      {:noreply,
+       assign(socket,
+         confirm_delete?: true,
+         delete_disks: delete_disks(socket.assigns.vm),
+         delete_form: to_form(%{}, as: :delete)
+       )}
+    else
+      {:noreply, put_flash(socket, :error, "The host is offline: the VM cannot be deleted now.")}
+    end
+  end
+
+  def handle_event("cancel_delete", _params, socket),
+    do: {:noreply, assign(socket, confirm_delete?: false, delete_form: nil)}
+
+  def handle_event("delete_vm", params, socket) do
+    %{agent_id: agent_id, uuid: uuid, delete_disks: disks} = socket.assigns
+
+    # Only what the dialog offered, and not what it showed as taken by another VM.
+    offered = for d <- disks, not d.taken?, do: d.path
+    chosen = params |> get_in(["delete", "paths"]) |> List.wrap() |> Enum.filter(&(&1 in offered))
+
+    case SvmmScheduler.submit(:delete_vm, %{
+           agent_id: agent_id,
+           vm_uuid: uuid,
+           remove_storage: false,
+           remove_paths: chosen
+         }) do
+      {:ok, %{id: id}} ->
+        {:noreply, assign(socket, delete_command: id)}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(confirm_delete?: false)
+         |> put_flash(:error, send_error("Delete", reason))}
+    end
+  end
+
+  def handle_event("edit_xml", _params, socket) do
+    if socket.assigns.vm.alive? and not socket.assigns.removed? do
+      {:noreply,
+       assign(socket,
+         editing?: true,
+         edit_error: nil,
+         edit_form: to_form(%{"xml" => socket.assigns.vm.xml || ""}, as: :xml_edit)
+       )}
+    else
+      {:noreply, put_flash(socket, :error, "The host is offline: the XML cannot be changed now.")}
+    end
+  end
+
+  def handle_event("cancel_edit", _params, socket),
+    do: {:noreply, assign(socket, editing?: false, edit_form: nil, edit_error: nil)}
+
+  def handle_event("save_xml", %{"xml_edit" => %{"xml" => xml}}, socket) do
+    %{agent_id: agent_id, vm: vm} = socket.assigns
+    socket = assign(socket, edit_form: to_form(%{"xml" => xml}, as: :xml_edit))
+
+    with :ok <- check_edit(xml, vm),
+         {:ok, %{id: id}} <-
+           SvmmScheduler.submit(:define_vm, %{agent_id: agent_id, xml: xml, start: false}) do
+      {:noreply, assign(socket, edit_command: id, edit_error: nil)}
+    else
+      {:error, message} when is_binary(message) ->
+        {:noreply, assign(socket, edit_error: message)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, edit_error: send_error("Saving the XML", reason))}
+    end
+  end
+
   def handle_event("vm_action", %{"action" => name}, socket) do
     %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
 
@@ -139,6 +320,32 @@ defmodule SvmmWeb.VmLive.Show do
   defp console_error(reason), do: send_error("The console", reason)
 
   defp allowed(state), do: Map.get(@allowed, state, [])
+
+  # An edit must still describe this VM (renaming is not offered) and must not leave VNC
+  # open to the network.
+  defp check_edit(xml, vm) do
+    case Svmm.VmDevices.identity(xml) do
+      :error ->
+        {:error, "That is not valid XML."}
+
+      {:ok, %{name: name}} when name != vm.name ->
+        {:error, "The name must stay #{vm.name}: renaming a VM is not supported here."}
+
+      {:ok, %{uuid: uuid}} when uuid not in ["", vm.uuid] ->
+        {:error, "The UUID must stay #{vm.uuid}."}
+
+      {:ok, _} ->
+        case Svmm.VmDevices.vnc_exposed(xml) do
+          nil ->
+            :ok
+
+          address ->
+            {:error,
+             "The VNC display listens on #{address}: its console could not be opened. " <>
+               "Set listen to 127.0.0.1 (or use a unix socket)."}
+        end
+    end
+  end
 
   defp send_error(label, :host_offline), do: "#{label} was not sent: the host is offline."
   defp send_error(label, :vm_not_found), do: "#{label} was not sent: the VM no longer exists."
@@ -236,6 +443,7 @@ defmodule SvmmWeb.VmLive.Show do
         |> assign(:vm, vm)
         |> assign(:removed?, false)
         |> assign(:devices, devices(vm.xml))
+        |> assign(:vnc_exposed, Svmm.VmDevices.vnc_exposed(vm.xml))
         |> assign(:page_title, vm.name)
     end
   end
@@ -306,10 +514,86 @@ defmodule SvmmWeb.VmLive.Show do
             >
               Serial
             </button>
+            <button
+              :if={@vm.alive?}
+              type="button"
+              id="vm-action-delete"
+              phx-click="ask_delete"
+              disabled={@removed? or @confirm_delete?}
+              class="rounded-md border border-error/40 px-3 py-1 text-sm text-error transition-colors hover:bg-error/10 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Delete
+            </button>
           </div>
           <.state_badge state={@vm.effective_state} />
         </:actions>
       </.page_header>
+      <.form
+        :if={@confirm_delete?}
+        for={@delete_form}
+        id="delete-vm-form"
+        phx-submit="delete_vm"
+        class="mb-4 rounded-lg border border-error/40 bg-error/10 px-4 py-3 text-sm"
+      >
+        <p class="font-medium">Delete {@vm.name}?</p>
+        <p class="mt-1">
+          The VM is stopped if it runs and its definition is removed. This cannot be undone.
+        </p>
+        <fieldset id="delete-disks" class="mt-2">
+          <legend class="font-medium">Delete these disk images too</legend>
+          <p :if={@delete_disks == []} id="delete-no-disks" class="text-base-content/70">
+            This VM has no file disks.
+          </p>
+          <label
+            :for={{disk, i} <- Enum.with_index(@delete_disks)}
+            class="mt-1 flex items-start gap-2"
+          >
+            <input
+              type="checkbox"
+              id={"delete-disk-#{i}"}
+              name="delete[paths][]"
+              value={disk.path}
+              checked={disk.checked?}
+              disabled={disk.taken?}
+              class="mt-0.5"
+            />
+            <span>
+              <span class="font-mono text-xs">{disk.path}</span>
+              <span class="text-base-content/60">({disk.target}, {disk.note})</span>
+            </span>
+          </label>
+        </fieldset>
+        <div class="mt-2 flex gap-2">
+          <button
+            type="submit"
+            id="confirm-delete-vm"
+            disabled={@delete_command != nil}
+            class="rounded-md border border-error bg-error px-3 py-1 text-sm text-error-content disabled:opacity-50"
+          >
+            {if @delete_command, do: "Deleting...", else: "Delete the VM"}
+          </button>
+          <button
+            type="button"
+            id="cancel-delete-vm"
+            phx-click="cancel_delete"
+            class="rounded-md border border-base-300 px-3 py-1 text-sm hover:bg-base-200"
+          >
+            Cancel
+          </button>
+        </div>
+      </.form>
+      <p
+        :if={@vnc_exposed && @vm.connection_type == :system}
+        id="vnc-exposed"
+        class="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+      >
+        The graphical console will not open: this VM's VNC listens on {@vnc_exposed}, so anyone on
+        the network could reach it without SVMM's login, and the agent refuses to relay it. Set
+        <code>listen</code>
+        to <code>127.0.0.1</code>
+        (or use a unix socket) in the VM's graphics
+        device and restart the VM. The serial console is not affected.
+      </p>
 
       <p
         :if={@removed?}
@@ -570,6 +854,15 @@ defmodule SvmmWeb.VmLive.Show do
           <div class="flex items-center gap-3 text-xs text-base-content/60">
             <span id="xml-updated">updated {Format.ago(@vm.updated_at, @now)}</span>
             <button
+              :if={@vm.alive? and !@editing?}
+              type="button"
+              id="edit-xml"
+              phx-click="edit_xml"
+              class="rounded-md border border-primary/40 px-2 py-1 text-sm text-primary hover:bg-primary/10"
+            >
+              Edit
+            </button>
+            <button
               type="button"
               id="copy-xml"
               phx-click={JS.dispatch("phx:copy", to: "#vm-xml")}
@@ -579,7 +872,47 @@ defmodule SvmmWeb.VmLive.Show do
             </button>
           </div>
         </div>
+        <.form :if={@editing?} for={@edit_form} id="xml-edit-form" phx-submit="save_xml">
+          <p
+            :if={@edit_error}
+            id="xml-edit-error"
+            class="mb-2 rounded-lg border border-error/40 bg-error/10 px-4 py-2 text-sm"
+          >
+            {@edit_error}
+          </p>
+          <.input
+            field={@edit_form[:xml]}
+            type="textarea"
+            rows="24"
+            class="w-full textarea font-mono text-xs"
+            spellcheck="false"
+            disabled={@edit_command != nil}
+          />
+          <p class="text-xs text-base-content/60">
+            This is the VM's saved definition. Libvirt applies a change the next time the VM starts.
+            Name and UUID must stay as they are.
+          </p>
+          <div class="mt-2 flex gap-2">
+            <button
+              type="submit"
+              id="save-xml"
+              disabled={@edit_command != nil}
+              class="rounded-md border border-primary bg-primary px-3 py-1 text-sm text-primary-content disabled:opacity-50"
+            >
+              {if @edit_command, do: "Saving...", else: "Save"}
+            </button>
+            <button
+              type="button"
+              id="cancel-edit"
+              phx-click="cancel_edit"
+              class="rounded-md border border-base-300 px-3 py-1 text-sm hover:bg-base-200"
+            >
+              Cancel
+            </button>
+          </div>
+        </.form>
         <pre
+          :if={!@editing?}
           id="vm-xml"
           class="max-h-[40rem] overflow-auto rounded-xl border border-base-300 bg-base-200/40 p-4 font-mono text-xs leading-relaxed"
         ><code>{XmlHighlight.to_safe_html(@vm.xml)}</code></pre>

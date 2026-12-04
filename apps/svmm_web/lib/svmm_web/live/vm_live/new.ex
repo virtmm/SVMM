@@ -13,6 +13,7 @@ defmodule SvmmWeb.VmLive.New do
 
   alias Svmm.Agents.{Commands, VmSpec}
   alias Svmm.Inventory
+  alias SvmmWeb.VmLive.XmlTemplate
 
   @mib 1_048_576
   @gib 1_073_741_824
@@ -48,7 +49,8 @@ defmodule SvmmWeb.VmLive.New do
     {:ok,
      socket
      |> assign(page_title: "Create VM", command: nil, created: nil, failure: nil, error: nil)
-     |> assign(tries: 0)
+     |> assign(tries: 0, synced: %{options: nil, xml: ""})
+     |> assign(form_locked?: false, confirm_unlock?: false)
      |> load_hosts()
      |> prefill_host(params["host"])}
   end
@@ -121,12 +123,38 @@ defmodule SvmmWeb.VmLive.New do
     {:noreply, assign_form(socket, Map.merge(socket.assigns.params, params), [])}
   end
 
+  # The Options and the XML are two views of one VM. Switching tabs carries what changed on
+  # the side being left over to the other: the options write the XML, the XML fills the
+  # options (the fields it states). `synced` remembers what each side looked like at the last
+  # switch, to know which side moved.
   def handle_event("tab", %{"tab" => tab}, socket) when tab in ~w(options xml) do
-    {:noreply, assign_form(socket, Map.put(socket.assigns.params, "tab", tab), [])}
+    params = Map.put(socket.assigns.params, "tab", tab)
+    {params, synced, notice} = sync(tab, params, socket.assigns.synced)
+
+    socket =
+      socket
+      |> assign(synced: synced, confirm_unlock?: false)
+      |> assign(form_locked?: tab == "options" and customised?(params))
+      |> then(&if(notice, do: put_flash(&1, :error, notice), else: &1))
+
+    {:noreply, assign_form(socket, params, [])}
   end
 
+  def handle_event("ask_unlock", _params, socket),
+    do: {:noreply, assign(socket, confirm_unlock?: true)}
+
+  def handle_event("cancel_unlock", _params, socket),
+    do: {:noreply, assign(socket, confirm_unlock?: false)}
+
+  def handle_event("unlock", _params, socket),
+    do: {:noreply, assign(socket, confirm_unlock?: false, form_locked?: false)}
+
   def handle_event("create", %{"vm" => submitted}, socket) do
-    params = Map.merge(socket.assigns.params, submitted)
+    # The browser marks inputs nobody touched with "_unused_<name>", and an input with that
+    # mark hides its errors. A submit is the moment to show them all.
+    params =
+      socket.assigns.params |> Map.merge(submitted) |> Map.reject(&unused?/1)
+
     socket = assign(socket, failure: nil, error: nil)
 
     if socket.assigns.command do
@@ -134,13 +162,53 @@ defmodule SvmmWeb.VmLive.New do
     else
       refused = gate_errors(params, socket.assigns.hosts)
 
-      case source(params) do
+      # A locked form is a picture of the XML, so the XML is what gets created.
+      case source(if(socket.assigns.form_locked?, do: %{params | "tab" => "xml"}, else: params)) do
         {:ok, source} when refused == [] -> {:noreply, submit(socket, params, source)}
         {:ok, _source} -> {:noreply, assign_form(socket, params, refused)}
         {:error, errors} -> {:noreply, assign_form(socket, params, errors ++ refused)}
       end
     end
   end
+
+  @option_keys ~w(name memory_mib vcpus disk_kind disk_size_gib disk_path source_kind source_path network vnc serial)
+
+  defp options(params), do: Map.take(params, @option_keys)
+
+  # XML that is not what the form would make: it holds something the form cannot show.
+  defp customised?(params) do
+    xml = String.trim(params["xml"] || "")
+    xml != "" and xml != String.trim(XmlTemplate.build(params))
+  end
+
+  defp sync("xml", params, synced) do
+    # Options changed (or there is no XML yet): the XML is made from them. XML that was
+    # edited and whose options did not change is kept as it is.
+    if String.trim(params["xml"] || "") == "" or options(params) != synced.options do
+      xml = XmlTemplate.build(params)
+      {Map.put(params, "xml", xml), %{options: options(params), xml: xml}, nil}
+    else
+      {params, synced, nil}
+    end
+  end
+
+  defp sync("options", params, synced) do
+    xml = params["xml"] || ""
+
+    if String.trim(xml) == "" or xml == synced.xml do
+      {params, synced, nil}
+    else
+      case XmlTemplate.to_params(xml, params) do
+        {:ok, params} ->
+          {params, %{options: options(params), xml: xml}, nil}
+
+        :error ->
+          {params, synced, "The XML is not valid, so the options were not updated from it."}
+      end
+    end
+  end
+
+  defp unused?({key, _}), do: String.starts_with?(key, "_unused_")
 
   defp submit(socket, params, source) do
     opts = [start: params["start"] == "true"] ++ host_option(params["host"])
@@ -159,9 +227,21 @@ defmodule SvmmWeb.VmLive.New do
 
   # The raw XML tab: only checked for being present; libvirt and the agent do the rest.
   defp source(%{"tab" => "xml", "xml" => xml}) do
-    if String.trim(xml) == "",
-      do: {:error, [xml: "Paste the domain XML."]},
-      else: {:ok, {:xml, xml}}
+    cond do
+      String.trim(xml) == "" ->
+        {:error, [xml: "Paste the domain XML."]}
+
+      address = Svmm.VmDevices.vnc_exposed(xml) ->
+        {:error,
+         [
+           xml:
+             "The VNC display listens on #{address}: its console could not be opened. " <>
+               "Set listen to 127.0.0.1 (or use a unix socket)."
+         ]}
+
+      true ->
+        {:ok, {:xml, xml}}
+    end
   end
 
   defp source(params) do
@@ -404,7 +484,27 @@ defmodule SvmmWeb.VmLive.New do
         class="max-w-3xl"
       >
         <fieldset disabled={@locked?} class="space-y-2">
-          <div :if={@options?} id="options-panel" class="grid gap-x-4 sm:grid-cols-2">
+          <p
+            :if={@options? and @form_locked?}
+            id="form-locked"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+          >
+            <span>The XML was edited by hand, so this form is read-only. It shows what the XML says.</span>
+            <button
+              type="button"
+              id="unlock-form"
+              phx-click="ask_unlock"
+              class="rounded-md border border-warning/60 px-2 py-1 text-xs hover:bg-warning/20"
+            >
+              Unlock
+            </button>
+          </p>
+          <fieldset
+            :if={@options?}
+            id="options-panel"
+            disabled={@form_locked?}
+            class="grid min-w-0 gap-x-4 sm:grid-cols-2"
+          >
             <.input field={@form[:name]} label="Name" autocomplete="off" />
             <.input field={@form[:os_variant]} label="OS (optional, e.g. fedora40)" />
             <.input field={@form[:memory_mib]} type="number" min="64" label="Memory (MiB)" />
@@ -459,7 +559,7 @@ defmodule SvmmWeb.VmLive.New do
             <.input field={@form[:network]} label="Network (default: default)" />
             <.input field={@form[:vnc]} type="checkbox" label="Graphical console (VNC)" />
             <.input field={@form[:serial]} type="checkbox" label="Serial console" />
-          </div>
+          </fieldset>
 
           <div :if={!@options?} id="xml-panel">
             <.input
@@ -489,6 +589,45 @@ defmodule SvmmWeb.VmLive.New do
           </button>
         </fieldset>
       </.form>
+      <div
+        :if={@confirm_unlock?}
+        id="unlock-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="unlock-title"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      >
+        <div class="max-w-md rounded-xl border border-base-300 bg-base-100 p-5 shadow-xl">
+          <h2 id="unlock-title" class="text-lg font-semibold">Unlock the form?</h2>
+          <p class="mt-2 text-sm">
+            The XML was edited by hand and the form can only show part of it (name, memory, vCPUs,
+            the first disk, the ISO, the network, VNC and the serial console).
+          </p>
+          <p class="mt-2 text-sm">
+            If you change a field, the XML is made again from the form, and everything in the XML
+            that the form has no field for is lost: CPU settings, extra devices, hand-written
+            options. If you only need to change the XML, stay on the XML tab.
+          </p>
+          <div class="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              id="cancel-unlock"
+              phx-click="cancel_unlock"
+              class="rounded-md border border-base-300 px-3 py-1 text-sm hover:bg-base-200"
+            >
+              Keep it read-only
+            </button>
+            <button
+              type="button"
+              id="confirm-unlock"
+              phx-click="unlock"
+              class="rounded-md border border-warning bg-warning px-3 py-1 text-sm text-warning-content"
+            >
+              Unlock the form
+            </button>
+          </div>
+        </div>
+      </div>
     </Layouts.app>
     """
   end

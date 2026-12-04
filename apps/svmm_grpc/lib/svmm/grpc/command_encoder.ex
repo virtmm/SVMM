@@ -21,6 +21,16 @@ defmodule Svmm.Grpc.CommandEncoder do
   def to_cloud_event(%Command{id: id, action: :stop_vm, params: %{vm_uuid: uuid} = params}),
     do: {:ok, Events.new_stop_vm(id, uuid, Map.get(params, :force, false))}
 
+  def to_cloud_event(%Command{id: id, action: :delete_vm, params: %{vm_uuid: uuid} = params}),
+    do:
+      {:ok,
+       Events.new_delete_vm(
+         id,
+         uuid,
+         Map.get(params, :remove_storage, false),
+         Map.get(params, :remove_paths, [])
+       )}
+
   def to_cloud_event(%Command{id: id, action: :reboot_vm, params: %{vm_uuid: uuid}}),
     do: {:ok, Events.new_reboot_vm(id, uuid)}
 

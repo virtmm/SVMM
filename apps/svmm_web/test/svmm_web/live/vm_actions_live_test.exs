@@ -84,7 +84,30 @@ defmodule SvmmWeb.VmActionsLiveTest do
       button |> LazyHTML.attribute("id") |> List.first() |> String.replace("vm-action-", "")
     end)
     # The console is not a power action.
-    |> Enum.reject(&(&1 in ["console", "serial"]))
+    |> Enum.reject(&(&1 in ["console", "serial", "delete"]))
+  end
+
+  test "a VM whose VNC listens on every interface is flagged before the console is tried",
+       %{conn: conn} = ctx do
+    setup_vm(ctx, :running)
+
+    Ingress.handle(%Event{
+      kind: :vm,
+      agent_id: ctx.agent,
+      received_at: DateTime.utc_now(),
+      payload: %{
+        change: :modified,
+        uuid: ctx.uuid,
+        name: "vm-one",
+        state: :running,
+        vcpus: 1,
+        memory_bytes: 1024,
+        xml: "<domain><devices><graphics type='vnc' listen='0.0.0.0'/></devices></domain>"
+      }
+    })
+
+    {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+    assert has_element?(view, "#vnc-exposed", "0.0.0.0")
   end
 
   test "a running VM offers pause, reboot and stop, not start", %{conn: conn} = ctx do

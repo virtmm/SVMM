@@ -48,7 +48,9 @@ defmodule Svmm.VmDevicesTest do
              bus: "virtio",
              format: "qcow2",
              source: "/var/lib/libvirt/images/web.qcow2",
-             readonly?: false
+             type: "file",
+             readonly?: false,
+             shareable?: false
            }
 
     assert %{device: "cdrom", bus: "sata", source: "/isos/fedora.iso", readonly?: true} = cdrom
@@ -85,5 +87,27 @@ defmodule Svmm.VmDevicesTest do
   test "documents with a DTD or entities are refused" do
     bomb = ~s(<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaa">]><domain>&a;</domain>)
     assert {:error, :invalid_xml} = VmDevices.parse(bomb)
+  end
+
+  describe "vnc_exposed/1" do
+    defp vnc(attrs, inner \\ ""),
+      do: "<domain><devices><graphics type='vnc' #{attrs}>#{inner}</graphics></devices></domain>"
+
+    test "names an address the agent would refuse" do
+      assert VmDevices.vnc_exposed(vnc("listen='0.0.0.0'")) == "0.0.0.0"
+
+      assert VmDevices.vnc_exposed(vnc("", "<listen type='address' address='192.168.1.5'/>")) ==
+               "192.168.1.5"
+    end
+
+    test "loopback, sockets and an unstated address are fine" do
+      assert VmDevices.vnc_exposed(vnc("listen='127.0.0.1'")) == nil
+      assert VmDevices.vnc_exposed(vnc("", "<listen type='address' address='::1'/>")) == nil
+      assert VmDevices.vnc_exposed(vnc("", "<listen type='socket'/>")) == nil
+      assert VmDevices.vnc_exposed(vnc("")) == nil
+      assert VmDevices.vnc_exposed("<domain/>") == nil
+      assert VmDevices.vnc_exposed("not xml") == nil
+      assert VmDevices.vnc_exposed(nil) == nil
+    end
   end
 end

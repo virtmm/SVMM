@@ -1827,3 +1827,7 @@ missing.
 ### 21.12 UI organisation
 
 The nav is Overview (`/`), Clusters, Hosts, VMs. "Infrastructure" (`/server`, the state of the SVMM control plane) is in the user menu: it is operations of SVMM itself, not needed all the time. The host page follows Cockpit: VMs first with per-row actions, then collapsed network and storage cards with expandable rows, then connections, hardware and capabilities. The hosts list expands each host's agent connections. Networks and storage have no top-level page; a cluster-level view would be derived from the hosts and is not built. See `docs/inventory-views.md`.
+
+### 21.13 Deleting a VM and editing its XML
+
+`delete_vm` (`vm_uuid`, `remove_storage`) goes through the scheduler to the agent that owns the VM. The agent destroys the VM if it runs, undefines it with NVRAM, snapshot metadata and managed save, and with `remove_storage` deletes the file disks only this VM uses, through the libvirt storage API (`LookupStorageVolByPath`): never a CD-ROM, a read-only or shareable image, a block device, or an image another VM of the host uses. The result data lists `removed` and `kept` paths; the agent then reports the VM as `CHANGE_REMOVED`. Editing the XML of a VM is `define_vm` pinned to the VM's agent: libvirt updates the persistent definition of the same name and UUID, and it applies at the next start. For that the agent reports the persistent XML (`VIR_DOMAIN_XML_INACTIVE`) of each VM; the live XML is read only for consoles.

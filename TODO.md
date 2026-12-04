@@ -26,11 +26,11 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Command protocol: `ping`, `start_vm`, `stop_vm`, `reboot_vm`, `pause_vm`, `resume_vm`, `full_refresh` with tracked results (`Svmm.Agents.command/3`)
 - [x] Start/stop buttons on the VM page, showing pending/failed results (subscribe to `Svmm.Agents.Commands.topic/0`)
 - [x] `define_vm` command (raw XML, passed to libvirt untouched; server dispatch + agent execution)
-- [ ] `delete_vm` command (server dispatch + agent execution)
+- [x] `delete_vm` command: destroys the VM and removes its definition (NVRAM, snapshot metadata); optionally the disk images only it uses (never CD-ROMs, read-only or shared images, or images another VM uses); Delete button with confirmation on the VM page. Not tried against a real libvirt yet
 - [x] Extended VM commands: `reboot_vm`, `pause_vm`, `resume_vm`
 - [ ] Force reboot, NMI, send key *(spec: `vm.md` §5.2)*
 - [ ] Rename (shut off only), autostart, description *(spec: `vm.md` §5.2, §5.7)*
-- [ ] Delete with snapshots, NVRAM and optional disk removal; transient VMs vanish after stop *(spec: `vm.md` §5.4)*
+- [ ] Delete: snapshots are removed as metadata only (their disk files stay); transient VMs vanish after stop *(spec: `vm.md` §5.4)*
 - [ ] Clone a VM (agent copies disks, new UUID/MAC/NVRAM) *(spec: `vm.md` §5.5)*
 - [ ] Migrate a VM (live, persistent or temporary, shared or copied storage) *(spec: `vm.md` §5.6)*
 - [ ] VM settings: memory, vCPU and topology, CPU mode/model, firmware, TPM, watchdog, vsock, boot order *(spec: `vm.md` §6)*

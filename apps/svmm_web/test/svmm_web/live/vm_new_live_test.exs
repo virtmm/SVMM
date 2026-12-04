@@ -169,6 +169,124 @@ defmodule SvmmWeb.VmNewLiveTest do
                     %{action: :define_vm, params: %{xml: "<domain/>", start: false}}}
   end
 
+  test "the XML tab starts from the options, with VNC on loopback", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+
+    view
+    |> form("#create-vm-form", vm: %{"name" => "web1", "memory_mib" => "512"})
+    |> render_change()
+
+    view |> element("#tab-xml") |> render_click()
+
+    xml = view |> element("#create-vm-form textarea") |> render()
+    assert xml =~ "web1"
+    assert xml =~ "127.0.0.1"
+    refute xml =~ "0.0.0.0"
+  end
+
+  test "XML whose VNC listens on every interface is refused", %{conn: conn} = ctx do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> element("#tab-xml") |> render_click()
+
+    xml = "<domain><devices><graphics type='vnc' listen='0.0.0.0'/></devices></domain>"
+    html = view |> form("#create-vm-form", vm: %{"xml" => xml}) |> render_submit()
+
+    assert html =~ "listens on 0.0.0.0"
+    refute_received {:sent, _, _}
+    _ = ctx
+  end
+
+  test "errors show on fields nobody touched", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> element("#tab-xml") |> render_click()
+
+    view
+    |> element("#create-vm-form")
+    |> render_submit(%{"vm" => %{"_unused_xml" => "", "xml" => ""}})
+
+    assert render(view) =~ "Paste the domain XML"
+  end
+
+  test "changes made in the XML show in the options, and back", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> form("#create-vm-form", vm: %{"name" => "web1"}) |> render_change()
+    view |> element("#tab-xml") |> render_click()
+
+    xml = """
+    <domain type="kvm"><name>db1</name><memory unit="GiB">4</memory><vcpu>8</vcpu>
+    <devices><graphics type="vnc" autoport="yes" listen="127.0.0.1"/>
+    <interface type="network"><source network="lab"/></interface></devices></domain>
+    """
+
+    view |> form("#create-vm-form", vm: %{"xml" => xml}) |> render_change()
+    view |> element("#tab-options") |> render_click()
+
+    assert has_element?(view, "#create-vm-form input[name='vm[name]'][value=db1]")
+    assert has_element?(view, "#create-vm-form input[name='vm[memory_mib]'][value='4096']")
+    assert has_element?(view, "#create-vm-form input[name='vm[vcpus]'][value='8']")
+    assert has_element?(view, "#create-vm-form input[name='vm[network]'][value=lab]")
+
+    assert has_element?(
+             view,
+             "#create-vm-form select[name='vm[disk_kind]'] option[value=none][selected]"
+           )
+
+    assert has_element?(view, "#form-locked")
+    assert has_element?(view, "#options-panel[disabled]")
+
+    view |> element("#unlock-form") |> render_click()
+    assert has_element?(view, "#unlock-dialog", "made again from the form")
+    view |> element("#confirm-unlock") |> render_click()
+    refute has_element?(view, "#form-locked")
+    refute has_element?(view, "#options-panel[disabled]")
+
+    view |> form("#create-vm-form", vm: %{"vcpus" => "3"}) |> render_change()
+    view |> element("#tab-xml") |> render_click()
+    assert view |> element("#create-vm-form textarea") |> render() =~ "&lt;vcpu&gt;3&lt;/vcpu&gt;"
+  end
+
+  test "XML that was edited and not touched in the options is kept", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> element("#tab-xml") |> render_click()
+    custom = "<domain><name>keep-me</name><devices/></domain>"
+    view |> form("#create-vm-form", vm: %{"xml" => custom}) |> render_change()
+    view |> element("#tab-options") |> render_click()
+    view |> element("#tab-xml") |> render_click()
+    assert view |> element("#create-vm-form textarea") |> render() =~ "keep-me"
+  end
+
+  test "cancelling the unlock dialog keeps the form read-only", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> element("#tab-xml") |> render_click()
+    custom = "<domain><name>keep-me</name><devices/></domain>"
+    view |> form("#create-vm-form", vm: %{"xml" => custom}) |> render_change()
+    view |> element("#tab-options") |> render_click()
+
+    view |> element("#unlock-form") |> render_click()
+    view |> element("#cancel-unlock") |> render_click()
+    refute has_element?(view, "#unlock-dialog")
+    assert has_element?(view, "#options-panel[disabled]")
+  end
+
+  test "a form that matches its XML is not locked", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> element("#tab-xml") |> render_click()
+    view |> element("#tab-options") |> render_click()
+    refute has_element?(view, "#form-locked")
+  end
+
+  test "a locked form creates the XML, not the options", %{conn: conn} = ctx do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> element("#tab-xml") |> render_click()
+    custom = "<domain><name>keep-me</name><devices/></domain>"
+    view |> form("#create-vm-form", vm: %{"xml" => custom}) |> render_change()
+    view |> element("#tab-options") |> render_click()
+
+    view |> form("#create-vm-form", vm: %{"host" => ctx.host}) |> render_submit()
+    agent = ctx.agent
+    assert_receive {:sent, ^agent, %{action: :define_vm, params: %{xml: ^custom}}}
+  end
+
   test "a failed command is shown, and links the VM when it was defined", %{conn: conn} = ctx do
     {:ok, view, _} = live(conn, ~p"/vms/new")
     view |> form("#create-vm-form", vm: options_form(ctx)) |> render_submit()

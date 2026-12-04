@@ -8,6 +8,7 @@ defmodule Svmm.Agents.CommandTest do
              :ping,
              :start_vm,
              :stop_vm,
+             :delete_vm,
              :reboot_vm,
              :pause_vm,
              :resume_vm,
@@ -35,6 +36,27 @@ defmodule Svmm.Agents.CommandTest do
     assert {:error, :invalid_params} = Command.build("c1", :start_vm, %{})
     assert {:error, :invalid_params} = Command.build("c1", :start_vm, %{vm_uuid: ""})
     assert {:error, :invalid_params} = Command.build("c1", :start_vm, %{vm_uuid: 1})
+  end
+
+  test "delete_vm requires a vm_uuid and a boolean remove_storage" do
+    assert {:ok, %{params: %{vm_uuid: "u", remove_storage: false}}} =
+             Command.build("c1", :delete_vm, %{vm_uuid: "u"})
+
+    assert {:ok, %{params: %{remove_storage: true}}} =
+             Command.build("c1", :delete_vm, %{vm_uuid: "u", remove_storage: true})
+
+    assert {:error, :invalid_params} =
+             Command.build("c1", :delete_vm, %{vm_uuid: "u", remove_storage: "yes"})
+
+    assert {:error, :invalid_params} = Command.build("c1", :delete_vm, %{remove_storage: true})
+
+    assert {:ok, %{params: %{remove_paths: ["/i/a.qcow2"]}}} =
+             Command.build("c1", :delete_vm, %{vm_uuid: "u", remove_paths: ["/i/a.qcow2"]})
+
+    for bad <- [["relative"], [""], [1], "x", ["/a\nb"]] do
+      assert {:error, :invalid_params} =
+               Command.build("c1", :delete_vm, %{vm_uuid: "u", remove_paths: bad})
+    end
   end
 
   test "stop_vm requires a vm_uuid and a boolean force" do

@@ -15,6 +15,17 @@ defmodule Svmm.Grpc.CommandEncoderTest do
     assert {:ok, %{echo: "hi"}} = Events.parse_ping(ev)
   end
 
+  test "delete_vm" do
+    assert {:ok, ev} = encode(:delete_vm, %{vm_uuid: "u", remove_storage: true})
+    assert {:ok, %{vm_uuid: "u", remove_storage: true}} = Events.parse_delete_vm(ev)
+
+    assert {:ok, ev} = encode(:delete_vm, %{vm_uuid: "u"})
+    assert {:ok, %{remove_storage: false, remove_paths: []}} = Events.parse_delete_vm(ev)
+
+    assert {:ok, ev} = encode(:delete_vm, %{vm_uuid: "u", remove_paths: ["/i/a"]})
+    assert {:ok, %{remove_paths: ["/i/a"]}} = Events.parse_delete_vm(ev)
+  end
+
   test "start_vm and stop_vm" do
     assert {:ok, ev} = encode(:start_vm, %{vm_uuid: "u"})
     assert {:ok, %{vm_uuid: "u"}} = Events.parse_start_vm(ev)
