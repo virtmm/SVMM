@@ -150,7 +150,19 @@ defmodule SvmmWeb.UsageCapabilitiesLiveTest do
     test "a host that did not say leaves the gates unknown", %{conn: conn} = ctx do
       register(ctx, %{libvirt_version: "10.10.2"})
       {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
-      assert has_element?(view, "#guest-empty")
+      assert has_element?(view, "#guest-empty", "older agent")
+      assert has_element?(view, "#gate-uefi[data-answer=unknown]")
+    end
+
+    test "the page says why when the agent gave a reason", %{conn: conn} = ctx do
+      register(ctx, %{
+        libvirt_version: "10.10.2",
+        domain_error: "libvirt could not describe x86_64 guests: no emulator binary"
+      })
+
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      assert has_element?(view, "#guest-empty", "no emulator binary")
+      refute has_element?(view, "#guest-empty", "older agent")
       assert has_element?(view, "#gate-uefi[data-answer=unknown]")
     end
 

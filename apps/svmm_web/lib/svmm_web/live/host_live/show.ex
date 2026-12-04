@@ -399,7 +399,7 @@ defmodule SvmmWeb.HostLive.Show do
         <.empty_state
           :if={@host.capabilities[:domain] == nil}
           id="guest-empty"
-          message="This host has not reported what its guests can use (older agent, or libvirt could not say). Features are offered and the agent refuses what it cannot do."
+          message={guest_empty_message(@host.capabilities[:domain_error])}
         />
         <div :if={@host.capabilities[:domain]} class="space-y-3">
           <dl
@@ -593,6 +593,18 @@ defmodule SvmmWeb.HostLive.Show do
   defp connection_type(%{connections: connections}) do
     if Enum.any?(connections, &(&1.connection_type == :system)), do: :system, else: :session
   end
+
+  # An agent that says why it could not describe the guests gives the reason; an older one
+  # says nothing.
+  defp guest_empty_message(reason) when reason in [nil, ""],
+    do:
+      "This host has not reported what its guests can use (an older agent, or libvirt could not say). " <>
+        "Features are offered and the agent refuses what it cannot do."
+
+  defp guest_empty_message(reason),
+    do:
+      "The agent could not find out what guests can use on this host: #{reason}. " <>
+        "Features are offered and the agent refuses what it cannot do."
 
   defp gate_text(:yes), do: "available"
   defp gate_text(:no), do: "not available"

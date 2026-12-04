@@ -158,6 +158,7 @@ defmodule Svmm.Grpc.Payload do
       available_tools: c.available_tools
     }
     |> put_domain(c.domain)
+    |> put_domain_error(c.domain_error)
   end
 
   # What a guest can use. Left out when the agent could not say, so that the feature
@@ -182,6 +183,10 @@ defmodule Svmm.Grpc.Payload do
       external_snapshot: d.external_snapshot
     })
   end
+
+  # Why the agent could not say what a guest can use, in libvirt's own words.
+  defp put_domain_error(caps, ""), do: caps
+  defp put_domain_error(caps, reason), do: Map.put(caps, :domain_error, reason)
 
   defp os(nil), do: %{}
   defp os(%OperatingSystem{} = os), do: %{name: os.name, version: os.version, kernel: os.kernel}

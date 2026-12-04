@@ -54,6 +54,17 @@ defmodule Svmm.Grpc.UsagePayloadTest do
     bare = %Registration{host: %HostHardware{uuid: "u"}, capabilities: %HostCapabilities{}}
     assert %{host: %{capabilities: caps}} = Payload.from_proto(:registration, bare)
     refute Map.has_key?(caps, :domain)
+    refute Map.has_key?(caps, :domain_error)
+
+    # ... and the reason, when it gave one.
+    why = %Registration{
+      host: %HostHardware{uuid: "u"},
+      capabilities: %HostCapabilities{domain_error: "no emulator for x86_64"}
+    }
+
+    assert %{host: %{capabilities: caps}} = Payload.from_proto(:registration, why)
+    assert caps.domain_error == "no emulator for x86_64"
+    refute Map.has_key?(caps, :domain)
   end
 
   test "host resources keep the fields of networks and pools" do

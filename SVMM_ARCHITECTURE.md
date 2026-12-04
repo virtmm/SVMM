@@ -1601,6 +1601,12 @@ connection sees more (all domains, full capabilities), so it has priority: a ses
 overwrites the host's hardware or capabilities once a system connection has described it, in either order of
 arrival (`Svmm.Topology.register/3`). The scheduler likewise prefers the system connection of a host.
 
+**When the agent cannot say what guests can use.** `HostCapabilities.domain` stays unset and
+`HostCapabilities.domain_error` carries libvirt's own reason (for example that no emulator binary is
+installed for the host's architecture). The host page shows that reason in place of the generic "older agent,
+or libvirt could not say" text, which is only used when the agent gave none. The gates stay `:unknown`.
+
+
 ### 21.10 Networks, storage pools, VM disks and interfaces
 
 **Host resources.** Every minute the agent lists libvirt's virtual networks and
