@@ -103,7 +103,7 @@ defmodule Svmm.Application do
       {Cluster.Supervisor, [topologies(config), [name: Svmm.ClusterSupervisor]]},
       {Phoenix.PubSub, name: Svmm.PubSub},
       {Svmm.Agents.Registry, []},
-      {Svmm.Agents.VmTables, []},
+      {Svmm.Agents.RuntimeTables, []},
       {Svmm.Agents.Commands, []},
       {Svmm.Console, []}
     ]

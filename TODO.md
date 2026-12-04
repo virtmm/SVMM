@@ -49,8 +49,8 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Show Keepalive state (alive/offline from `last_seen`, see `docs/inventory-views.md`)
 - [x] Show XML of the VM (`/vms/:agent_id/:uuid`)
 - [x] Show running VM CPU and memory usage in UI (bars on the VM page, CPU column in the list) *(spec: `vm.md` §7)*
-- [ ] Show networks and storage pools configured in KVM host
-- [ ] Show network interfaces and virtual disks configured inside the VM
+- [x] Show networks and storage pools configured in KVM host
+- [x] Show network interfaces and virtual disks configured inside the VM
 - [ ] VM list filter by name and state; state labels *(spec: `vm.md` §5.3)*
 - [ ] Host node devices (USB, PCI) and host network interfaces *(spec: `vm.md` §9.4, `network.md` §1.5)*
 - [ ] Guest IP discovery from agent, DHCP lease and ARP *(spec: `network.md` §4.2)*
@@ -121,3 +121,12 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [ ] Never ship a CA key or a shared key in any package
 - [ ] Packages for Mac OS X (brew formula for agent/CLI)
 - [ ] Containerized deployment artifacts (Containerfile / Compose)
+
+## 10. CI & Release
+
+CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by reading the workflows; confirm with the logs).
+
+- [ ] Tag `svmm-proto` (for example `v0.1.0`, after pushing the commits with the new events) and pin both consumers to it: in `svmm-agent` run `go mod edit -dropreplace github.com/virtmm/svmm-proto` and `go get github.com/virtmm/svmm-proto@v0.1.0`; in `apps/svmm_grpc/mix.exs` replace the `path:` dependency with the git tag. The `replace => ../svmm-proto` line fails in CI because only one repo is checked out. Local development of both side by side then uses an uncommitted `go.work`
+- [ ] `svmm-agent` workflow: install `libvirt-dev` and `pkg-config` before `make lint` / `make test` (the agent builds with CGO against libvirt)
+- [ ] `svmm-proto` workflow: pin the protoc version (`arduino/setup-protoc` `version:`) to the one that wrote the committed files (`libprotoc 36.2`, recorded in the generated headers), or `make check` fails on the header line
+- [ ] Add a CI workflow to `SVMM` (`mix precommit`, with the Elixir/OTP versions of `.tool-versions`); there is none today

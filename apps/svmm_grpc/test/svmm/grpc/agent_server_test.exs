@@ -134,6 +134,22 @@ defmodule Svmm.Grpc.AgentServerTest do
     GRPC.Stub.end_stream(stream)
   end
 
+  test "host resources reach the store", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    stream = Stub.connect(channel)
+    Phoenix.PubSub.subscribe(Svmm.PubSub, "agents")
+
+    res = %Svmm.Agent.V1.HostResources{
+      networks: [%Svmm.Agent.V1.HostResources.Network{name: "default"}]
+    }
+
+    GRPC.Stub.send_request(stream, Events.new_host_resources("svmm-agent/#{id}", res))
+
+    assert_receive %Event{kind: :host_resources, agent_id: ^id}, 5_000
+    assert %{networks: [%{name: "default"}], pools: []} = Svmm.Agents.HostResources.get(id)
+    GRPC.Stub.end_stream(stream)
+  end
+
   test "a payload that cannot be decoded is dropped", %{channel: channel} do
     id = "agent-#{System.unique_integer([:positive])}"
     stream = Stub.connect(channel)

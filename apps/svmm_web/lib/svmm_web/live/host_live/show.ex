@@ -296,6 +296,44 @@ defmodule SvmmWeb.HostLive.Show do
         </ul>
       </section>
 
+      <section
+        :for={conn <- reporting(@host)}
+        class="mt-8"
+        id={"resources-#{conn.agent_id}"}
+        aria-label="Networks and storage"
+      >
+        <h2 class="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
+          Virtual networks
+          <.connection_badge
+            :if={length(reporting(@host)) > 1}
+            type={conn.connection_type}
+            user={conn.user}
+          />
+        </h2>
+        <.networks_table id={"networks-#{conn.agent_id}"} networks={conn.resources.networks} />
+
+        <h2 class="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
+          Storage pools
+          <.connection_badge
+            :if={length(reporting(@host)) > 1}
+            type={conn.connection_type}
+            user={conn.user}
+          />
+        </h2>
+        <.pools_table id={"pools-#{conn.agent_id}"} pools={conn.resources.pools} />
+        <p class="mt-1 text-xs text-base-content/50">
+          Reported {Format.ago(conn.resources.reported_at, @now)}.
+        </p>
+      </section>
+
+      <p
+        :if={reporting(@host) == []}
+        id="resources-empty"
+        class="mt-8 text-sm text-base-content/60"
+      >
+        This host has not reported its virtual networks and storage pools yet.
+      </p>
+
       <section class="mt-8">
         <h2 class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
           Network interfaces
@@ -389,6 +427,14 @@ defmodule SvmmWeb.HostLive.Show do
   defp gate_text(:yes), do: "available"
   defp gate_text(:no), do: "not available"
   defp gate_text(:unknown), do: "unknown"
+
+  # The connections that reported networks and pools, the system one first: it sees
+  # the whole machine, a session one only its user's share.
+  defp reporting(host) do
+    host.connections
+    |> Enum.filter(& &1.resources)
+    |> Enum.sort_by(&{&1.connection_type != :system, &1.agent_id})
+  end
 
   defp present(value) when value in [nil, ""], do: "unknown"
   defp present(value), do: value

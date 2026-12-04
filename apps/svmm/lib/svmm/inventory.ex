@@ -11,7 +11,7 @@ defmodule Svmm.Inventory do
   Cluster management is delegated to `Svmm.Topology`.
   """
 
-  alias Svmm.Agents.{Liveness, Registry, VmStates, VmUsage}
+  alias Svmm.Agents.{HostResources, Liveness, Registry, VmStates, VmUsage}
   alias Svmm.Topology
 
   @type host_view :: map()
@@ -146,6 +146,7 @@ defmodule Svmm.Inventory do
     |> Map.put_new(:libvirt_status, :ok)
     |> Map.put_new(:libvirt_error, "")
     |> Map.put(:last_seen, last_seen)
+    |> Map.put(:resources, HostResources.get(conn.agent_id))
     |> Map.put(:alive?, Liveness.alive?(last_seen, ctx.now))
   end
 

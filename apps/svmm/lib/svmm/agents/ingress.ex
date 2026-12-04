@@ -21,6 +21,8 @@ defmodule Svmm.Agents.Ingress do
     * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
       memory_bytes, xml, observed_at}`
     * `:vm_sync_complete` - `%{vm_uuids: [String.t()]}`
+    * `:host_resources` - `%{networks: [map()], pools: [map()]}`, the connection's virtual networks and
+      storage pools; kept in `Svmm.Agents.HostResources`
     * `:vm_usage` - `%{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes,
       memory_used_bytes (nil when unknown)}]}`, one per running VM; kept in `Svmm.Agents.VmUsage`
     * `:command_result` - `%{command_id, status: :ok | :error, error_code, message, data}`;
@@ -28,7 +30,7 @@ defmodule Svmm.Agents.Ingress do
   """
   require Logger
 
-  alias Svmm.Agents.{Commands, Event, Registry, VmStates, VmUsage}
+  alias Svmm.Agents.{Commands, Event, HostResources, Registry, VmStates, VmUsage}
   alias Svmm.Topology
 
   @spec handle(Event.t()) :: :ok
@@ -42,7 +44,7 @@ defmodule Svmm.Agents.Ingress do
 
   # Large payloads (XML, hardware) belong in the topology, not in the in-memory registry.
   defp registry_metadata(%Event{kind: kind})
-       when kind in [:vm, :vm_sync_complete, :vm_usage, :command_result],
+       when kind in [:vm, :vm_sync_complete, :vm_usage, :host_resources, :command_result],
        do: %{}
 
   defp registry_metadata(%Event{kind: :registration, payload: payload}),
@@ -85,6 +87,9 @@ defmodule Svmm.Agents.Ingress do
 
   defp store(%Event{kind: :vm_usage, payload: %{samples: samples}} = ev, now),
     do: VmUsage.put_samples(ev.agent_id, samples, now)
+
+  defp store(%Event{kind: :host_resources, payload: payload} = ev, now),
+    do: HostResources.put(ev.agent_id, payload, now)
 
   defp store(%Event{kind: :command_result} = ev, _now) do
     %{command_id: id} = ev.payload

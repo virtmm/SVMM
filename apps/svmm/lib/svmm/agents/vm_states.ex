@@ -7,7 +7,7 @@ defmodule Svmm.Agents.VmStates do
   a VM lives in `Svmm.Topology`). Until an agent reports again, a VM has no state
   here and reads as `:unknown`.
 
-  Backed by a public ETS table (owned by `Svmm.Agents.VmTables`), so reads never block.
+  Backed by a public ETS table (owned by `Svmm.Agents.RuntimeTables`), so reads never block.
   """
   @table __MODULE__
 

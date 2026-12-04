@@ -1266,6 +1266,7 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
 | `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
 | `io.svmm.agent.vm_usage.v1` | agent → server | `svmm.agent.v1.VmUsage` (one sample per running VM: summed vCPU time in ns, memory total and used) | `kind: :vm_usage`, `payload: %{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes, memory_used_bytes \| nil}]}` |
+| `io.svmm.agent.host_resources.v1` | agent → server | `svmm.agent.v1.HostResources` (virtual networks and storage pools of the host, a full snapshot every minute) | `kind: :host_resources`, `payload: %{networks: [%{name, uuid, active, persistent, autostart, bridge, forward_mode, address, dhcp}], pools: [%{name, uuid, active, persistent, autostart, type, path, capacity_bytes, allocation_bytes, available_bytes, volume_count}]}` |
 
 `Svmm.Grpc.Payload` converts the protobuf structs to these plain maps; `Svmm.Agents.Ingress` stores registration and VM data through `Svmm.Inventory` (see `docs/inventory-views.md`) and broadcasts the event on `"agents"`.
 
@@ -1596,3 +1597,18 @@ if sent anyway.
 connection sees more (all domains, full capabilities), so it has priority: a session registration never
 overwrites the host's hardware or capabilities once a system connection has described it, in either order of
 arrival (`Svmm.Topology.register/3`). The scheduler likewise prefers the system connection of a host.
+
+### 21.10 Networks, storage pools, VM disks and interfaces
+
+**Host resources.** Every minute the agent lists libvirt's virtual networks and
+storage pools and sends one `host_resources` event, a full snapshot that replaces the previous one. Pool
+sizes are only read for active pools. The server keeps it per agent connection in
+`Svmm.Agents.HostResources` (ETS, runtime layer, never persisted; it shows in `Svmm.Inventory` as
+`resources` on each connection). The host page lists each connection's networks and pools apart, system
+first, because a session connection sees different ones.
+
+**VM disks and interfaces.** Nothing new travels: `Svmm.VmDevices.parse/1` reads the disks and network
+interfaces from the raw domain XML already stored with the VM (`:xmerl`, documents with a DOCTYPE or
+ENTITY are refused). The VM page shows them, or says the XML could not be read.
+
+* Not done: volumes per pool, disk usage, managing networks and pools.

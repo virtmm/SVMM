@@ -11,6 +11,7 @@ defmodule Svmm.Grpc.Payload do
     Heartbeat,
     HostCapabilities,
     HostHardware,
+    HostResources,
     NetworkInterface,
     OperatingSystem
   }
@@ -53,6 +54,13 @@ defmodule Svmm.Grpc.Payload do
   def from_proto(:vm_usage, %VmUsage{samples: samples}),
     do: %{samples: Enum.map(samples, &usage_sample/1)}
 
+  def from_proto(:host_resources, %HostResources{} = res) do
+    %{
+      networks: Enum.map(res.networks, &network/1),
+      pools: Enum.map(res.pools, &pool/1)
+    }
+  end
+
   # The id of the command being answered is a CloudEvent attribute, so the caller adds
   # `:command_id` (see `Svmm.Grpc.AgentServer`).
   def from_proto(:command_result, %CommandResult{} = result) do
@@ -61,6 +69,36 @@ defmodule Svmm.Grpc.Payload do
       error_code: error_code(result.error_code),
       message: result.message,
       data: result.data
+    }
+  end
+
+  defp network(%HostResources.Network{} = n) do
+    %{
+      name: n.name,
+      uuid: n.uuid,
+      active: n.active,
+      persistent: n.persistent,
+      autostart: n.autostart,
+      bridge: n.bridge,
+      forward_mode: n.forward_mode,
+      address: n.address,
+      dhcp: n.dhcp
+    }
+  end
+
+  defp pool(%HostResources.StoragePool{} = p) do
+    %{
+      name: p.name,
+      uuid: p.uuid,
+      active: p.active,
+      persistent: p.persistent,
+      autostart: p.autostart,
+      type: p.type,
+      path: p.path,
+      capacity_bytes: p.capacity_bytes,
+      allocation_bytes: p.allocation_bytes,
+      available_bytes: p.available_bytes,
+      volume_count: p.volume_count
     }
   end
 

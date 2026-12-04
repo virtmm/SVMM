@@ -214,6 +214,13 @@ defmodule SvmmWeb.VmLive.Show do
   defp failure_text(%{status: :timeout}), do: "The agent did not answer in time."
   defp failure_text(_record), do: nil
 
+  defp devices(xml) do
+    case Svmm.VmDevices.parse(xml) do
+      {:ok, devices} -> devices
+      {:error, _} -> :error
+    end
+  end
+
   defp load(socket) do
     now = DateTime.utc_now()
 
@@ -227,6 +234,7 @@ defmodule SvmmWeb.VmLive.Show do
         |> assign(:now, now)
         |> assign(:vm, vm)
         |> assign(:removed?, false)
+        |> assign(:devices, devices(vm.xml))
         |> assign(:page_title, vm.name)
     end
   end
@@ -458,6 +466,31 @@ defmodule SvmmWeb.VmLive.Show do
             }
           }
         </script>
+      </section>
+
+      <section class="mt-8" aria-labelledby="devices-title">
+        <h2
+          id="devices-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Disks
+        </h2>
+        <p :if={@devices == :error} id="devices-error" class="text-sm text-base-content/60">
+          The VM's XML could not be read, so its devices are not listed.
+        </p>
+        <.disks_table :if={@devices != :error} id="vm-disks" disks={@devices.disks} />
+
+        <h2
+          :if={@devices != :error}
+          class="mb-2 mt-6 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Network interfaces
+        </h2>
+        <.interfaces_table
+          :if={@devices != :error}
+          id="vm-interfaces"
+          interfaces={@devices.interfaces}
+        />
       </section>
 
       <section class="mt-8" aria-labelledby="commands-title">

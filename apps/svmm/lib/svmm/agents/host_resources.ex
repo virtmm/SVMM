@@ -1,0 +1,47 @@
+defmodule Svmm.Agents.HostResources do
+  @moduledoc """
+  Runtime layer: the virtual networks and storage pools of each agent connection, as
+  last reported, in memory only.
+
+  They are kept per connection (agent), not per host: a system and a session libvirt
+  of one machine have different networks and pools. Each report replaces the previous
+  one, so what was removed on the host disappears. Capacity and state change all the
+  time and agents report again after every reconnect, which is why they are not
+  persisted in the topology.
+  """
+
+  @table __MODULE__
+
+  @type t :: %{
+          networks: [map()],
+          pools: [map()],
+          reported_at: DateTime.t()
+        }
+
+  @doc """
+  Stores a report: `%{networks: [map()], pools: [map()]}` (see
+  `Svmm.Grpc.Payload` for the fields).
+  """
+  @spec put(String.t(), map(), DateTime.t()) :: :ok
+  def put(agent_id, %{networks: networks, pools: pools}, now \\ DateTime.utc_now()) do
+    :ets.insert(@table, {agent_id, %{networks: networks, pools: pools, reported_at: now}})
+    :ok
+  end
+
+  @doc "The last report of a connection, or `nil` when it has not sent one."
+  @spec get(String.t()) :: t() | nil
+  def get(agent_id) do
+    case :ets.lookup(@table, agent_id) do
+      [{_agent, report}] -> report
+      [] -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @spec delete(String.t()) :: :ok
+  def delete(agent_id) do
+    :ets.delete(@table, agent_id)
+    :ok
+  end
+end

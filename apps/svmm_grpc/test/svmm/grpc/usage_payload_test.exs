@@ -55,4 +55,38 @@ defmodule Svmm.Grpc.UsagePayloadTest do
     assert %{host: %{capabilities: caps}} = Payload.from_proto(:registration, bare)
     refute Map.has_key?(caps, :domain)
   end
+
+  test "host resources keep the fields of networks and pools" do
+    res = %Svmm.Agent.V1.HostResources{
+      networks: [
+        %Svmm.Agent.V1.HostResources.Network{
+          name: "default",
+          active: true,
+          bridge: "virbr0",
+          forward_mode: "nat",
+          address: "192.168.122.1/24",
+          dhcp: true
+        }
+      ],
+      pools: [
+        %Svmm.Agent.V1.HostResources.StoragePool{
+          name: "images",
+          type: "dir",
+          path: "/var/lib/libvirt/images",
+          capacity_bytes: 100,
+          volume_count: 3
+        }
+      ]
+    }
+
+    assert %{networks: [net], pools: [pool]} = Payload.from_proto(:host_resources, res)
+
+    assert %{name: "default", active: true, bridge: "virbr0", forward_mode: "nat", dhcp: true} =
+             net
+
+    assert net.address == "192.168.122.1/24"
+
+    assert %{name: "images", type: "dir", capacity_bytes: 100, volume_count: 3, active: false} =
+             pool
+  end
 end

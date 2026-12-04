@@ -130,6 +130,9 @@ defmodule Svmm.Grpc.AgentServer do
       type == Events.type_vm_usage() ->
         ev |> Events.parse_vm_usage() |> wrap(:vm_usage)
 
+      type == Events.type_host_resources() ->
+        ev |> Events.parse_host_resources() |> wrap(:host_resources)
+
       type == Events.type_command_result() ->
         decode_result(ev)
 

@@ -23,7 +23,7 @@ defmodule Svmm.MixProject do
   def application do
     [
       mod: {Svmm.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      extra_applications: [:logger, :xmerl, :runtime_tools]
     ]
   end
 
