@@ -1262,7 +1262,7 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | CloudEvent `type` | Direction | Payload | Maps to `%Event{}` |
 | --- | --- | --- | --- |
 | `io.svmm.agent.heartbeat.v1` | agent → server | `svmm.agent.v1.Heartbeat` (`sent_at`, `agent_version`) | `kind: :heartbeat`, `payload: %{agent_version, sent_at}` |
-| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware, host capabilities) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os: %{name, version, kernel, id, version_id}, cpu_model, cpu_generation, cpu_count, memory_bytes, nics, capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization, max_vcpus, guest_architectures, available_tools, tuned_profile}} \| nil}`. Capabilities are stored with the host and shown on the host page. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
+| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware, host capabilities) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os: %{name, version, kernel, id, version_id}, cpu_model, cpu_generation, cpu_count, memory_bytes, nics, capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization, max_vcpus, guest_architectures, available_tools, tuned_profile, image_formats, domain: %{..., disk_devices, disk_models, filesystem, filesystem_drivers, memory_backing_sources}}} \| nil}`. Capabilities are stored with the host and shown on the host page. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
 | `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
 | `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
 | `io.svmm.agent.vm_usage.v1` | agent → server | `svmm.agent.v1.VmUsage` (one sample per running VM: summed vCPU time in ns, memory total and used) | `kind: :vm_usage`, `payload: %{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes, memory_used_bytes \| nil}]}` |
@@ -1888,6 +1888,33 @@ Every changing event is written to `Svmm.Audit` as `ui.<page>.<event>` (for exam
   An address that several sources report keeps the most trusted one. The guest's loopback is dropped. A VM with no address is left out.
 - The server keeps them in `Svmm.Agents.VmAddresses` (memory only, replaced by every report, ignored after 120 seconds without one). The VM page shows them next to each NIC (matched by MAC) with their source; the REST API has `addresses` on a VM and `devices` and `interfaces` under a connection's `resources`.
 - **Not done:** using the PCI devices to place passthrough VMs (§23.7), and discovering VM addresses on a host whose VMs are on a bridge with neither a guest agent nor traffic (nothing sees them).
+
+### 21.21 Disk and shared directory capabilities, and what is next for networking and storage
+
+**Reported by the agent** (additive proto fields, from `virConnectGetDomainCapabilities` and `qemu-img`):
+
+| Field | Meaning |
+|---|---|
+| `DomainCapabilities.disk_devices` | kinds of disk: `disk`, `cdrom`, `floppy`, `lun` |
+| `DomainCapabilities.disk_models`, `disk_bus_types` | controller models (virtio, virtio-transitional, ...) and buses |
+| `DomainCapabilities.filesystem` | can the hypervisor share a directory; absent (`nil`) when libvirt does not say |
+| `DomainCapabilities.filesystem_drivers` | `path`, `handle`, `virtiofs` |
+| `DomainCapabilities.memory_backing_sources` | `file`, `anonymous`, `memfd`: virtiofs needs shared memory (`memfd` or `file`) |
+| `HostCapabilities.image_formats` | formats `qemu-img` handles, among raw, qcow2, qed, vdi, vhdx, vmdk, vpc |
+| `available_tools` | now finds `virtiofsd` in `/usr/libexec` and `/usr/lib/qemu`, where distributions put it |
+
+The `shared_directories` gate (`Svmm.Capabilities`) uses them when the agent reports `filesystem`: it is `yes` only with virtiofs offered, a shared memory source and `virtiofsd` installed; an agent that does not say keeps the old libvirt version rule. The host page lists disk kinds, controller models, shared directory drivers (with "virtiofsd not found") and image formats.
+
+**What is missing, in the order I would do it** (all in `TODO.md` sections 3 and 4):
+
+1. *Cluster checks* (goal 3 of the wiki, the reason SVMM exists). Both are comparisons of data the server already has:
+   - **Network:** the virtual networks and host bridges of every host of a cluster (name, mode, subnet, bridge, link, MTU), and the hosts a VM cannot start or migrate to because its network is missing.
+   - **Storage:** a pool that should be shared is defined identically on every host (source, target, mounted, free space).
+2. *VM disks and shared directories in the UI*: add, edit and detach a disk, add and remove a virtiofs share. The gates and capabilities are done, so the forms can offer only what the host reports. Needs the XML builder (`<filesystem>`, `<memoryBacking>`) and agent commands, like the NIC ones.
+3. *Volumes*: create, resize, clone and convert, plus upload and download of images.
+4. *Network editing and discovery*: NIC source picker from the host's bridges (now reported), DHCP leases, static DHCP entries, a duplicate IP or MAC warning from the discovered addresses, search VMs by IP.
+5. *Monitoring*: pool capacity alerts, over-commit warning for thin images, disk I/O in the usage report.
+6. *Later*: more pool types (LVM, iSCSI, Ceph, ZFS), snapshots and backups, NIC options (MTU, VLAN, bandwidth, macvtap, Open vSwitch), IPv6 and port forwarding.
 
 ### 21.17 Mutual TLS of the agent channel
 

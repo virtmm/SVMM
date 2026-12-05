@@ -692,6 +692,10 @@ defmodule SvmmWeb.HostLive.Show do
               <dt class="text-base-content/60">Tools found</dt>
               <dd id="cap-tools">{names(@host.capabilities[:available_tools])}</dd>
             </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">Disk image formats</dt>
+              <dd id="cap-image-formats">{names(@host.capabilities[:image_formats])}</dd>
+            </div>
           </dl>
         </section>
 
@@ -727,6 +731,20 @@ defmodule SvmmWeb.HostLive.Show do
               <div class="flex justify-between px-4 py-2">
                 <dt class="text-base-content/60">Disk buses</dt>
                 <dd id="guest-buses">{names(@host.capabilities.domain.disk_bus_types)}</dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Disk kinds</dt>
+                <dd id="guest-disk-devices">
+                  {names(@host.capabilities.domain[:disk_devices])}
+                </dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Disk controller models</dt>
+                <dd id="guest-disk-models">{names(@host.capabilities.domain[:disk_models])}</dd>
+              </div>
+              <div class="flex justify-between px-4 py-2">
+                <dt class="text-base-content/60">Shared directories</dt>
+                <dd id="guest-shared-dirs">{shared_dirs(@host.capabilities)}</dd>
               </div>
               <div class="flex justify-between px-4 py-2">
                 <dt class="text-base-content/60">Host CPU model</dt>
@@ -946,6 +964,24 @@ defmodule SvmmWeb.HostLive.Show do
     |> reporting()
     |> Enum.map(&Map.get(&1.resources, key, []))
     |> Enum.find([], &(&1 != []))
+  end
+
+  # How the host can share a directory with a guest, in a few words.
+  defp shared_dirs(caps) do
+    case caps[:domain] do
+      %{filesystem: true} = d ->
+        drivers = names(d[:filesystem_drivers])
+
+        if "virtiofsd" in (caps[:available_tools] || []),
+          do: drivers,
+          else: drivers <> " (virtiofsd not found)"
+
+      %{filesystem: false} ->
+        "not supported"
+
+      _ ->
+        "unknown"
+    end
   end
 
   defp present(value) when value in [nil, ""], do: "unknown"

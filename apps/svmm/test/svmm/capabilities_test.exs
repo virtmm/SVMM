@@ -49,6 +49,43 @@ defmodule Svmm.CapabilitiesTest do
     assert Capabilities.gate(caps(nil, ""), :shared_directories, :system) == :unknown
   end
 
+  describe "shared directories reported by the agent" do
+    defp shared(domain, tools),
+      do: %{libvirt_version: "10.10.2", available_tools: tools, domain: domain}
+
+    test "need virtiofs, shared memory and virtiofsd" do
+      ok = %{
+        filesystem: true,
+        filesystem_drivers: ["path", "virtiofs"],
+        memory_backing_sources: ["memfd"]
+      }
+
+      assert Capabilities.gate(shared(ok, ["virtiofsd"]), :shared_directories) == :yes
+      # The helper is missing.
+      assert Capabilities.gate(shared(ok, ["qemu-img"]), :shared_directories) == :no
+      # No virtiofs driver, or no shared memory source.
+      assert Capabilities.gate(
+               shared(%{ok | filesystem_drivers: ["path"]}, ["virtiofsd"]),
+               :shared_directories
+             ) == :no
+
+      assert Capabilities.gate(
+               shared(%{ok | memory_backing_sources: ["anonymous"]}, ["virtiofsd"]),
+               :shared_directories
+             ) == :no
+
+      # The hypervisor said it cannot share at all, whatever the libvirt version.
+      assert Capabilities.gate(
+               shared(%{ok | filesystem: false}, ["virtiofsd"]),
+               :shared_directories
+             ) == :no
+    end
+
+    test "an agent that does not say falls back to the libvirt version" do
+      assert Capabilities.gate(shared(%{filesystem: nil}, []), :shared_directories) == :yes
+    end
+  end
+
   test "versions parse" do
     assert Capabilities.parse_version("10.10.2") == {10, 10, 2}
     assert Capabilities.parse_version("9.1") == {9, 1, 0}

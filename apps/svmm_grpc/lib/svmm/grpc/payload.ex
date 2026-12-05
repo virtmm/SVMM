@@ -227,7 +227,8 @@ defmodule Svmm.Grpc.Payload do
       max_vcpus: c.max_vcpus,
       guest_architectures: c.guest_architectures,
       available_tools: c.available_tools,
-      tuned_profile: c.tuned_profile
+      tuned_profile: c.tuned_profile,
+      image_formats: c.image_formats
     }
     |> put_domain(c.domain)
     |> put_domain_error(c.domain_error)
@@ -252,7 +253,13 @@ defmodule Svmm.Grpc.Payload do
       tpm: d.tpm,
       interface_backends: d.interface_backends,
       disk_snapshot: d.disk_snapshot,
-      external_snapshot: d.external_snapshot
+      external_snapshot: d.external_snapshot,
+      disk_devices: d.disk_devices,
+      disk_models: d.disk_models,
+      # nil when the agent does not say (an older one, or a libvirt without the element).
+      filesystem: d.filesystem,
+      filesystem_drivers: d.filesystem_drivers,
+      memory_backing_sources: d.memory_backing_sources
     })
   end
 

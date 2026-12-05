@@ -379,6 +379,69 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#cap-tuned", "sap-hana")
     end
 
+    test "host page shows disk and shared directory capabilities", %{conn: conn} do
+      register("a1", "h1",
+        capabilities: %{
+          libvirt_version: "10.10.2",
+          available_tools: ["virtiofsd"],
+          image_formats: ["raw", "qcow2"],
+          domain: %{
+            arch: "x86_64",
+            machine: "q35",
+            max_vcpus: 255,
+            uefi: true,
+            firmware_values: [],
+            cpu_models: [],
+            cpu_host_model: "",
+            disk_bus_types: ["virtio"],
+            disk_devices: ["disk", "cdrom", "lun"],
+            disk_models: ["virtio"],
+            filesystem: true,
+            filesystem_drivers: ["path", "virtiofs"],
+            memory_backing_sources: ["memfd"]
+          }
+        }
+      )
+
+      {:ok, view, _} = live(conn, ~p"/hosts/h1")
+      assert has_element?(view, "#guest-disk-devices", "disk, cdrom, lun")
+      assert has_element?(view, "#guest-disk-models", "virtio")
+      assert has_element?(view, "#guest-shared-dirs", "path, virtiofs")
+      refute has_element?(view, "#guest-shared-dirs", "not found")
+      assert has_element?(view, "#cap-image-formats", "raw, qcow2")
+      assert has_element?(view, "#gate-shared_directories[data-answer=yes]")
+    end
+
+    test "host page says when virtiofsd is missing or sharing is unsupported", %{conn: conn} do
+      domain = %{
+        arch: "x86_64",
+        machine: "q35",
+        max_vcpus: 1,
+        uefi: true,
+        firmware_values: [],
+        cpu_models: [],
+        cpu_host_model: "",
+        disk_bus_types: ["virtio"],
+        filesystem: true,
+        filesystem_drivers: ["virtiofs"]
+      }
+
+      register("a1", "h1",
+        capabilities: %{libvirt_version: "10.10.2", available_tools: [], domain: domain}
+      )
+
+      {:ok, view, _} = live(conn, ~p"/hosts/h1")
+      assert has_element?(view, "#guest-shared-dirs", "virtiofsd not found")
+      assert has_element?(view, "#gate-shared_directories[data-answer=no]")
+
+      register("a2", "h2",
+        capabilities: %{libvirt_version: "10.10.2", domain: %{domain | filesystem: false}}
+      )
+
+      {:ok, view, _} = live(conn, ~p"/hosts/h2")
+      assert has_element?(view, "#guest-shared-dirs", "not supported")
+    end
+
     test "host page warns when hardware virtualization is missing", %{conn: conn} do
       register("a1", "h1", capabilities: %{hardware_virtualization: false, available_tools: []})
 

@@ -61,7 +61,9 @@ defmodule Svmm.Capabilities do
     do: "This host's hypervisor does not support external snapshots."
 
   def reason(:shared_directories),
-    do: "Shared directories need libvirt 6.8 (system) or 10.0 (session) or newer."
+    do:
+      "Shared directories need virtiofs: libvirt 6.8 (system) or 10.0 (session) or newer, a hypervisor " <>
+        "that offers it, shared guest memory (memfd) and virtiofsd installed on the host."
 
   def reason(:pxe), do: "Network boot is only available on system connections."
   def reason(:add_disk), do: "This host reports no disk bus types."
@@ -97,6 +99,17 @@ defmodule Svmm.Capabilities do
 
   defp check(_caps, _domain, :pxe, :session), do: :no
   defp check(_caps, _domain, :pxe, _type), do: :yes
+
+  # The agent said what the hypervisor offers: virtiofs, shared guest memory and the helper.
+  defp check(caps, %{filesystem: fs} = d, :shared_directories, _type) when is_boolean(fs) do
+    memory = d[:memory_backing_sources] || []
+
+    yes_no(
+      fs and "virtiofs" in (d[:filesystem_drivers] || []) and
+        (memory == [] or Enum.any?(memory, &(&1 in ["memfd", "file"]))) and
+        "virtiofsd" in (caps[:available_tools] || [])
+    )
+  end
 
   defp check(caps, _domain, :shared_directories, type) do
     case {parse_version(caps[:libvirt_version]), type} do

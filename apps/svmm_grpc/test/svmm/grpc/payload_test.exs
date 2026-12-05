@@ -3,6 +3,7 @@ defmodule Svmm.Grpc.PayloadTest do
 
   alias Svmm.Agent.V1.{
     Heartbeat,
+    DomainCapabilities,
     HostCapabilities,
     HostHardware,
     HostResources,
@@ -89,6 +90,44 @@ defmodule Svmm.Grpc.PayloadTest do
              devices: [%{address: "0000:01:00.0", iommu_group: 14, driver: "vfio-pci"}],
              interfaces: [%{name: "br0", kind: "bridge", addresses: ["10.0.0.2/24"]}]
            } = Payload.from_proto(:host_resources, res)
+  end
+
+  test "disk and shared directory capabilities are mapped, an unsaid answer stays nil" do
+    caps = fn filesystem ->
+      %HostCapabilities{
+        image_formats: ["raw", "qcow2"],
+        domain: %DomainCapabilities{
+          disk_devices: ["disk", "lun"],
+          disk_models: ["virtio"],
+          filesystem: filesystem,
+          filesystem_drivers: ["virtiofs"],
+          memory_backing_sources: ["memfd"]
+        }
+      }
+    end
+
+    reg = fn fs -> %Registration{host: %HostHardware{uuid: "u"}, capabilities: caps.(fs)} end
+
+    assert %{
+             host: %{
+               capabilities: %{
+                 image_formats: ["raw", "qcow2"],
+                 domain: %{
+                   disk_devices: ["disk", "lun"],
+                   disk_models: ["virtio"],
+                   filesystem: true,
+                   filesystem_drivers: ["virtiofs"],
+                   memory_backing_sources: ["memfd"]
+                 }
+               }
+             }
+           } = Payload.from_proto(:registration, reg.(true))
+
+    assert %{host: %{capabilities: %{domain: %{filesystem: false}}}} =
+             Payload.from_proto(:registration, reg.(false))
+
+    assert %{host: %{capabilities: %{domain: %{filesystem: nil}}}} =
+             Payload.from_proto(:registration, reg.(nil))
   end
 
   test "registration carries the host capabilities inside the host" do
