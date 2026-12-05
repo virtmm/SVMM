@@ -257,7 +257,9 @@ defmodule SvmmWeb.VmActionsLiveTest do
       agent = ctx.agent
       assert_receive {:sent, ^agent, %{action: :open_console, params: %{kind: :serial}}}
       assert has_element?(view, "#console-title", "Serial console")
-      assert has_element?(view, ~s(#vm-console-panel [phx-hook=".Serial"]))
+      # A colocated hook is registered under a qualified name; a bare ".Serial" matches nothing.
+      assert render(view) =~ ~r/phx-hook="[^".][^"]*\.Serial"/
+      refute render(view) =~ ~s(phx-hook=".Serial")
     end
 
     test "no console button for a stopped VM or a session connection", %{conn: conn} = ctx do
@@ -282,6 +284,10 @@ defmodule SvmmWeb.VmActionsLiveTest do
       assert %{session_key: key} = params
 
       assert has_element?(view, "#vm-console-panel [phx-hook]")
+
+      # The inline VNC console has the toolbar and a qualified hook name, as the console window does.
+      assert has_element?(view, "#vm-console-panel #console-fullscreen")
+      assert render(view) =~ ~r/phx-hook="[^".][^"]*\.Console"/
       assert has_element?(view, "#vm-action-console[disabled]")
 
       # The page shows the browser's id, never the agent's key.

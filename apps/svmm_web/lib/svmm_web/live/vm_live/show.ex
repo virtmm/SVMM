@@ -743,14 +743,27 @@ defmodule SvmmWeb.VmLive.Show do
             </button>
           </div>
         </div>
+        <%!-- Two elements, each with a literal phx-hook: LiveView only qualifies the name of a colocated
+             hook (".Console") when the attribute is a literal, not an expression. --%>
         <div
+          :if={@console_kind == :vnc}
           id={"vm-console-#{@console_session}"}
-          phx-hook={if @console_kind == :serial, do: ".Serial", else: ".Console"}
+          phx-hook=".Console"
           phx-update="ignore"
           data-session={@console_session}
           class="overflow-hidden rounded-xl border border-base-300 bg-black"
         >
-          <SvmmWeb.VmLive.ConsoleToolbar.console_toolbar :if={@console_kind == :vnc} />
+          <SvmmWeb.VmLive.ConsoleToolbar.console_toolbar />
+          <div data-screen class="h-[32rem] w-full"></div>
+        </div>
+        <div
+          :if={@console_kind == :serial}
+          id={"vm-console-#{@console_session}"}
+          phx-hook=".Serial"
+          phx-update="ignore"
+          data-session={@console_session}
+          class="overflow-hidden rounded-xl border border-base-300 bg-black"
+        >
           <div data-screen class="h-[32rem] w-full"></div>
         </div>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".Console">
