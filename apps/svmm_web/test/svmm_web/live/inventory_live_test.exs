@@ -28,6 +28,7 @@ defmodule SvmmWeb.InventoryLiveTest do
           hostname: Keyword.get(opts, :hostname, "kvm-" <> host),
           os: %{name: "linux", version: "Fedora 42", kernel: "6.14"},
           cpu_model: "EPYC",
+          cpu_generation: "EPYC-Rome",
           cpu_count: 16,
           memory_bytes: 64 * 1_073_741_824,
           nics: [%{name: "eno1", mac: "aa:bb:cc", link_up: true, addresses: ["10.0.0.2/24"]}],
@@ -231,6 +232,7 @@ defmodule SvmmWeb.InventoryLiveTest do
       {:ok, view, _} = live(conn, ~p"/hosts/h1")
       assert has_element?(view, "#hardware", "Fedora 42")
       assert has_element?(view, "#hardware", "16 CPUs")
+      assert has_element?(view, "#hw-cpu-generation", "EPYC-Rome")
       assert has_element?(view, "#hardware", "64.0 GiB")
       assert has_element?(view, "#conn-a1", "system")
       assert has_element?(view, "#nic-eno1", "10.0.0.2/24")
@@ -362,7 +364,8 @@ defmodule SvmmWeb.InventoryLiveTest do
           hardware_virtualization: true,
           max_vcpus: 512,
           guest_architectures: ["aarch64", "x86_64"],
-          available_tools: ["qemu-img", "swtpm"]
+          available_tools: ["qemu-img", "swtpm"],
+          tuned_profile: "sap-hana"
         }
       )
 
@@ -373,6 +376,7 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#cap-max-vcpus", "512")
       assert has_element?(view, "#cap-archs", "aarch64, x86_64")
       assert has_element?(view, "#cap-tools", "qemu-img, swtpm")
+      assert has_element?(view, "#cap-tuned", "sap-hana")
     end
 
     test "host page warns when hardware virtualization is missing", %{conn: conn} do

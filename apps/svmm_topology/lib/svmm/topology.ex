@@ -137,6 +137,7 @@ defmodule Svmm.Topology do
       hostname: Map.get(hw, :hostname, ""),
       os: Map.get(hw, :os, %{}),
       cpu_model: Map.get(hw, :cpu_model, ""),
+      cpu_generation: Map.get(hw, :cpu_generation, ""),
       cpu_count: Map.get(hw, :cpu_count, 0),
       memory_bytes: Map.get(hw, :memory_bytes, 0),
       nics: Map.get(hw, :nics, []),

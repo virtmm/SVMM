@@ -104,6 +104,8 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] `migrate_vm` action and host compatibility checks (CPU model, networks, pools, storage)
 - [ ] Fencing (IPMI/Redfish) for safe failover of workloads with shared disks
 - [ ] Host topology report: NUMA nodes, CPUs and memory per node, huge pages, host PCI devices with IOMMU group and driver (`node_device.v1`)
+- [x] Host identity for placement: CPU generation (`HostHardware.cpu_generation`), OS release (`OperatingSystem.id`, `version_id`) and the active TuneD profile (`HostCapabilities.tuned_profile`) are reported and shown on the host page
+- [ ] Use them: refuse a live migration to an older CPU generation, and gate the SAP profile on a TuneD profile such as `sap-hana` or `virtual-host`
 - [ ] Capability gates: IOMMU enabled, VFIO available, huge pages configured; none of passthrough or privileged pinning on session-only hosts
 - [ ] VM spec and XML builder: CPU pinning (`vcpupin`, `emulatorpin`, `iothreadpin`), vCPU topology, NUMA, huge pages, `host-passthrough`
 - [ ] VM spec and XML builder: PCI and GPU passthrough (`hostdev`, VFIO, SR-IOV), IOMMU group aware; by PCI address when pinned, by device class and count when cluster-managed

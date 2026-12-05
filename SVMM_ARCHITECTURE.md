@@ -1262,7 +1262,7 @@ The authoritative list is the table in `svmm-proto/README.md`. Implemented today
 | CloudEvent `type` | Direction | Payload | Maps to `%Event{}` |
 | --- | --- | --- | --- |
 | `io.svmm.agent.heartbeat.v1` | agent → server | `svmm.agent.v1.Heartbeat` (`sent_at`, `agent_version`) | `kind: :heartbeat`, `payload: %{agent_version, sent_at}` |
-| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware, host capabilities) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os, cpu_model, cpu_count, memory_bytes, nics, capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization, max_vcpus, guest_architectures, available_tools}} \| nil}`. Capabilities are stored with the host and shown on the host page. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
+| `io.svmm.agent.registration.v1` | agent → server | `svmm.agent.v1.Registration` (connection type, user, agent version, libvirt status and error, host hardware, host capabilities) | `kind: :registration`, `payload: %{connection_type, user, agent_version, libvirt_status: :ok \| :unavailable, libvirt_error, host: %{uuid, hostname, os: %{name, version, kernel, id, version_id}, cpu_model, cpu_generation, cpu_count, memory_bytes, nics, capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization, max_vcpus, guest_architectures, available_tools, tuned_profile}} \| nil}`. Capabilities are stored with the host and shown on the host page. The agent always registers; `host` is set only when libvirt works. A host-less registration still stores the connection (`host_uuid: nil`), shown under "Agents without a host". Connections of one machine share the host through its hardware UUID. |
 | `io.svmm.agent.vm.v1` | agent → server | `svmm.agent.v1.Vm` (one VM with raw XML; added/modified/removed) | `kind: :vm`, `payload: %{change, uuid, name, state, vcpus, memory_bytes, xml, observed_at}` |
 | `io.svmm.agent.vm_sync_complete.v1` | agent → server | `svmm.agent.v1.VmSyncComplete` (all VM UUIDs) | `kind: :vm_sync_complete`, `payload: %{vm_uuids}` |
 | `io.svmm.agent.vm_usage.v1` | agent → server | `svmm.agent.v1.VmUsage` (one sample per running VM: summed vCPU time in ns, memory total and used) | `kind: :vm_usage`, `payload: %{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes, memory_used_bytes \| nil}]}` |
@@ -1765,6 +1765,12 @@ Needed from the host (agent reports, like `host_resources`):
   whether bound to `vfio-pci`), the planned `node_device.v1` event. A device being used by the host
   itself (it is the display GPU, or its group has other busy devices) is reported as not assignable.
 * Gates (`Svmm.Capabilities`): IOMMU enabled, VFIO available, huge pages configured.
+* Already reported in the registration: the **CPU generation** (`HostHardware.cpu_generation`, the host CPU model
+  libvirt names, such as `Cascadelake-Server`: it decides which hosts a VM can live migrate between), the **OS
+  release** (`OperatingSystem.id`, `version_id`, `version` and `kernel`, from `/etc/os-release` and the kernel)
+  and the active **TuneD profile** (`HostCapabilities.tuned_profile`, from `/etc/tuned/active_profile`, empty when
+  TuneD is not installed). The host page shows the CPU generation and the profile. Still to use: the scheduler
+  refusing a migration to an older CPU generation, and a gate for SAP hosts that checks the profile.
 
 Placement and bookkeeping:
 

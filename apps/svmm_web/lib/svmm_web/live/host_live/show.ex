@@ -553,7 +553,14 @@ defmodule SvmmWeb.HostLive.Show do
             </div>
             <div class="flex justify-between px-4 py-2">
               <dt class="text-base-content/60">CPU</dt>
-              <dd>{@host.cpu_model} &middot; {@host.cpu_count} CPUs</dd>
+              <dd id="hw-cpu">
+                {@host.cpu_model} &middot; {@host.cpu_count} CPUs<span
+                  :if={Map.get(@host, :cpu_generation, "") != ""}
+                  id="hw-cpu-generation"
+                >
+                  &middot; {@host.cpu_generation}
+                </span>
+              </dd>
             </div>
             <div class="flex justify-between px-4 py-2">
               <dt class="text-base-content/60">Memory</dt>
@@ -676,6 +683,10 @@ defmodule SvmmWeb.HostLive.Show do
             <div class="flex justify-between px-4 py-2">
               <dt class="text-base-content/60">Guest architectures</dt>
               <dd id="cap-archs">{names(@host.capabilities[:guest_architectures])}</dd>
+            </div>
+            <div class="flex justify-between px-4 py-2">
+              <dt class="text-base-content/60">TuneD profile</dt>
+              <dd id="cap-tuned">{present(@host.capabilities[:tuned_profile])}</dd>
             </div>
             <div class="flex justify-between px-4 py-2">
               <dt class="text-base-content/60">Tools found</dt>

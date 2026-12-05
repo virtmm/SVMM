@@ -21,7 +21,14 @@ defmodule Svmm.Grpc.PayloadTest do
       agent_version: "1",
       host: %HostHardware{
         uuid: "u",
-        os: %OperatingSystem{name: "linux", version: "F42", kernel: "6"},
+        cpu_generation: "Cascadelake-Server",
+        os: %OperatingSystem{
+          name: "linux",
+          version: "F42",
+          kernel: "6",
+          id: "fedora",
+          version_id: "42"
+        },
         nics: [%NetworkInterface{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
       }
     }
@@ -31,7 +38,8 @@ defmodule Svmm.Grpc.PayloadTest do
              user: "alice",
              host: %{
                uuid: "u",
-               os: %{name: "linux", kernel: "6"},
+               cpu_generation: "Cascadelake-Server",
+               os: %{name: "linux", kernel: "6", id: "fedora", version_id: "42"},
                nics: [%{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
              }
            } = Payload.from_proto(:registration, reg)
@@ -47,7 +55,8 @@ defmodule Svmm.Grpc.PayloadTest do
         hardware_virtualization: true,
         max_vcpus: 512,
         guest_architectures: ["x86_64"],
-        available_tools: ["qemu-img"]
+        available_tools: ["qemu-img"],
+        tuned_profile: "virtual-host"
       }
     }
 
@@ -60,7 +69,8 @@ defmodule Svmm.Grpc.PayloadTest do
                  hardware_virtualization: true,
                  max_vcpus: 512,
                  guest_architectures: ["x86_64"],
-                 available_tools: ["qemu-img"]
+                 available_tools: ["qemu-img"],
+                 tuned_profile: "virtual-host"
                }
              }
            } = Payload.from_proto(:registration, reg)

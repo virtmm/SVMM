@@ -152,6 +152,7 @@ defmodule Svmm.Grpc.Payload do
       hostname: hw.hostname,
       os: os(hw.os),
       cpu_model: hw.cpu_model,
+      cpu_generation: hw.cpu_generation,
       cpu_count: hw.cpu_count,
       memory_bytes: hw.memory_bytes,
       nics: Enum.map(hw.nics, &nic/1)
@@ -173,7 +174,8 @@ defmodule Svmm.Grpc.Payload do
       hardware_virtualization: c.hardware_virtualization,
       max_vcpus: c.max_vcpus,
       guest_architectures: c.guest_architectures,
-      available_tools: c.available_tools
+      available_tools: c.available_tools,
+      tuned_profile: c.tuned_profile
     }
     |> put_domain(c.domain)
     |> put_domain_error(c.domain_error)
@@ -207,7 +209,10 @@ defmodule Svmm.Grpc.Payload do
   defp put_domain_error(caps, reason), do: Map.put(caps, :domain_error, reason)
 
   defp os(nil), do: %{}
-  defp os(%OperatingSystem{} = os), do: %{name: os.name, version: os.version, kernel: os.kernel}
+
+  defp os(%OperatingSystem{} = os) do
+    %{name: os.name, version: os.version, kernel: os.kernel, id: os.id, version_id: os.version_id}
+  end
 
   defp nic(%NetworkInterface{} = n),
     do: %{name: n.name, mac: n.mac, link_up: n.link_up, addresses: n.addresses}

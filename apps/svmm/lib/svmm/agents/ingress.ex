@@ -14,10 +14,10 @@ defmodule Svmm.Agents.Ingress do
 
     * `:heartbeat` - `%{agent_version, sent_at}`
     * `:registration` - `%{connection_type: :system | :session | :unknown, user, agent_version,
-      libvirt_status: :ok | :unavailable, libvirt_error, host: nil (libvirt down) | %{uuid, hostname, os: %{name, version, kernel}, cpu_model, cpu_count,
+      libvirt_status: :ok | :unavailable, libvirt_error, host: nil (libvirt down) | %{uuid, hostname, os: %{name, version, kernel, id, version_id}, cpu_model, cpu_generation, cpu_count,
       memory_bytes, nics: [%{name, mac, link_up, addresses}],
       capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization,
-      max_vcpus, guest_architectures, available_tools}}}`
+      max_vcpus, guest_architectures, available_tools, tuned_profile}}}`
     * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
       memory_bytes, xml, observed_at}`
     * `:vm_sync_complete` - `%{vm_uuids: [String.t()]}`
