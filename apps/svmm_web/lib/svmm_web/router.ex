@@ -51,6 +51,7 @@ defmodule SvmmWeb.Router do
       live "/account/password", AccountLive.Password
       live "/admin/users", UserLive.Index
       live "/clusters", ClusterLive.Index
+      live "/clusters/:id", ClusterLive.Show
       live "/hosts", HostLive.Index
       live "/hosts/:uuid", HostLive.Show
       live "/vms", VmLive.Index
@@ -69,6 +70,7 @@ defmodule SvmmWeb.Router do
     get "/clusters", ClusterController, :index
     post "/clusters", ClusterController, :create
     get "/clusters/:id", ClusterController, :show
+    get "/clusters/:id/checks", ClusterController, :checks
     patch "/clusters/:id", ClusterController, :update
     delete "/clusters/:id", ClusterController, :delete
 
@@ -78,6 +80,9 @@ defmodule SvmmWeb.Router do
 
     get "/connections/:agent_id/pools/:pool/volumes", VolumeController, :index
     post "/connections/:agent_id/pools/:pool/volumes/refresh", VolumeController, :refresh
+    post "/connections/:agent_id/pools/:pool/volumes", VolumeController, :create
+    post "/connections/:agent_id/pools/:pool/volumes/:name/resize", VolumeController, :resize
+    post "/connections/:agent_id/pools/:pool/volumes/:name/clone", VolumeController, :clone
     delete "/connections/:agent_id/pools/:pool/volumes/:name", VolumeController, :delete
 
     post "/connections/:agent_id/networks", NetworkController, :create
@@ -97,6 +102,13 @@ defmodule SvmmWeb.Router do
     post "/vms/:agent_id/:uuid/interfaces", InterfaceController, :create
     patch "/vms/:agent_id/:uuid/interfaces/:mac", InterfaceController, :update
     delete "/vms/:agent_id/:uuid/interfaces/:mac", InterfaceController, :delete
+    get "/vms/:agent_id/:uuid/disks", DiskController, :index
+    post "/vms/:agent_id/:uuid/disks", DiskController, :create
+    patch "/vms/:agent_id/:uuid/disks/:target", DiskController, :update
+    delete "/vms/:agent_id/:uuid/disks/:target", DiskController, :delete
+    get "/vms/:agent_id/:uuid/filesystems", FilesystemController, :index
+    post "/vms/:agent_id/:uuid/filesystems", FilesystemController, :create
+    delete "/vms/:agent_id/:uuid/filesystems/:target", FilesystemController, :delete
     put "/vms/:agent_id/:uuid/interfaces/:mac/link", InterfaceController, :link
 
     get "/commands", CommandController, :index

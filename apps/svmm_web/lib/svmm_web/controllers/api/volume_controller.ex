@@ -25,6 +25,45 @@ defmodule SvmmWeb.API.VolumeController do
     end
   end
 
+  @doc """
+  Creates (`{"name", "format", "capacity_bytes", "backing"}`), resizes (`{"capacity_bytes"}`, grow only)
+  or clones (`{"clone_to", "new_pool", "format"}`) a volume. Answers 202.
+  """
+  def create(conn, %{"agent_id" => agent_id, "pool" => pool, "name" => name} = params),
+    do: change(conn, agent_id, pool, name, "volume.create", :create, params)
+
+  def resize(conn, %{"agent_id" => agent_id, "pool" => pool, "name" => name} = params),
+    do: change(conn, agent_id, pool, name, "volume.resize", :resize, params)
+
+  def clone(conn, %{"agent_id" => agent_id, "pool" => pool, "name" => name} = params),
+    do: change(conn, agent_id, pool, name, "volume.clone", :clone, params)
+
+  defp change(conn, agent_id, pool, name, action, op, params) do
+    conn = audit(conn, action, "#{agent_id}/#{pool}/#{name}")
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, _connection} <- pool_of(conn, agent_id, pool),
+         {:ok, sent} <-
+           SvmmScheduler.submit(:change_volume, %{
+             agent_id: agent_id,
+             op: op,
+             pool: pool,
+             name: name,
+             format: string(params["format"]),
+             capacity_bytes: integer(params["capacity_bytes"]),
+             backing: string(params["backing"]),
+             new_name: string(params["clone_to"]),
+             new_pool: string(params["new_pool"])
+           }) do
+      accepted(conn, sent)
+    end
+  end
+
+  defp string(value) when is_binary(value), do: value
+  defp string(_value), do: ""
+  defp integer(value) when is_integer(value), do: value
+  defp integer(_value), do: 0
+
   @doc "Deletes a volume. The agent refuses one a VM uses; see the command result."
   def delete(conn, %{"agent_id" => agent_id, "pool" => pool, "name" => name}) do
     conn = audit(conn, "volume.delete", "#{agent_id}/#{pool}/#{name}")

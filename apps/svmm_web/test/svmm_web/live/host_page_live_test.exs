@@ -293,6 +293,61 @@ defmodule SvmmWeb.HostPageLiveTest do
                       %{action: :delete_volume, params: %{pool: "images", name: "orphan.qcow2"}}}
     end
 
+    test "create, resize and clone send the command", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      report_volumes(ctx.agent)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      pool = "#pools-#{ctx.agent}-images"
+      agent = ctx.agent
+
+      view
+      |> form("#{pool}-volume-new-form", %{
+        "volume" => %{"name" => "data.qcow2", "size_gb" => "2", "format" => "qcow2"}
+      })
+      |> render_submit()
+
+      assert_receive {:sent, ^agent,
+                      %{
+                        action: :change_volume,
+                        params: %{
+                          op: :create,
+                          pool: "images",
+                          name: "data.qcow2",
+                          capacity_bytes: 2_147_483_648,
+                          format: "qcow2"
+                        }
+                      }}
+
+      view
+      |> form("#{pool}-vol-orphan_qcow2-resize-form", %{"volume" => %{"size_gb" => "3"}})
+      |> render_submit()
+
+      assert_receive {:sent, ^agent,
+                      %{
+                        params: %{
+                          op: :resize,
+                          name: "orphan.qcow2",
+                          capacity_bytes: 3_221_225_472
+                        }
+                      }}
+
+      view
+      |> form("#{pool}-vol-orphan_qcow2-clone-form", %{
+        "volume" => %{"new_name" => "copy.raw", "format" => "raw"}
+      })
+      |> render_submit()
+
+      assert_receive {:sent, ^agent,
+                      %{params: %{op: :clone, new_name: "copy.raw", format: "raw"}}}
+
+      view
+      |> form("#{pool}-vol-orphan_qcow2-resize-form", %{"volume" => %{"size_gb" => ""}})
+      |> render_submit()
+
+      refute_receive {:sent, _, _}, 50
+      assert has_element?(view, "#flash-error")
+    end
+
     test "a pool the page does not show is refused", %{conn: conn} = ctx do
       setup_host(ctx, :running)
       {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")

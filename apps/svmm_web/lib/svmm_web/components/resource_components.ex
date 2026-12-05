@@ -599,6 +599,19 @@ defmodule SvmmWeb.ResourceComponents do
                       <td class="py-1 text-right">
                         <button
                           type="button"
+                          id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-more-toggle"}
+                          phx-click={
+                            JS.toggle(
+                              to: "##{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-more",
+                              display: "table-row"
+                            )
+                          }
+                          class="mr-1 rounded-md border border-base-300 px-2 py-0.5 hover:bg-base-200"
+                        >
+                          Resize or clone
+                        </button>
+                        <button
+                          type="button"
                           id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-delete"}
                           phx-click="delete_volume"
                           phx-value-agent={@agent_id}
@@ -616,8 +629,126 @@ defmodule SvmmWeb.ResourceComponents do
                         </button>
                       </td>
                     </tr>
+                    <tr
+                      :for={vol <- report.volumes}
+                      id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-more"}
+                      class="hidden"
+                    >
+                      <td colspan="5" class="pb-2">
+                        <.form
+                          for={to_form(%{}, as: :volume)}
+                          id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-resize-form"}
+                          phx-submit="volume_resize"
+                          class="flex flex-wrap items-end gap-2"
+                        >
+                          <input type="hidden" name="volume[agent]" value={@agent_id} />
+                          <input type="hidden" name="volume[pool]" value={pool.name} />
+                          <input type="hidden" name="volume[name]" value={vol.name} />
+                          <label>
+                            Grow to (GiB)
+                            <input
+                              type="number"
+                              min="1"
+                              name="volume[size_gb]"
+                              class="mt-1 block w-24 rounded-md border border-base-300 bg-base-100 px-2 py-1"
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            class="rounded-md border border-primary/40 px-2 py-1 text-primary hover:bg-primary/10"
+                          >Resize</button>
+                        </.form>
+                        <.form
+                          for={to_form(%{}, as: :volume)}
+                          id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-clone-form"}
+                          phx-submit="volume_clone"
+                          class="mt-2 flex flex-wrap items-end gap-2"
+                        >
+                          <input type="hidden" name="volume[agent]" value={@agent_id} />
+                          <input type="hidden" name="volume[pool]" value={pool.name} />
+                          <input type="hidden" name="volume[name]" value={vol.name} />
+                          <label>
+                            Clone as
+                            <input
+                              type="text"
+                              name="volume[new_name]"
+                              autocomplete="off"
+                              class="mt-1 block w-48 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono"
+                            />
+                          </label>
+                          <label>
+                            Format (converts)
+                            <select
+                              name="volume[format]"
+                              class="mt-1 block rounded-md border border-base-300 bg-base-100 px-2 py-1"
+                            >
+                              <option value="">same</option>
+                              <option value="qcow2">qcow2</option>
+                              <option value="raw">raw</option>
+                            </select>
+                          </label>
+                          <button
+                            type="submit"
+                            class="rounded-md border border-primary/40 px-2 py-1 text-primary hover:bg-primary/10"
+                          >Clone</button>
+                        </.form>
+                        <p class="mt-1 text-base-content/60">
+                          A volume can only grow. A volume a running VM writes cannot be cloned.
+                        </p>
+                      </td>
+                    </tr>
                   </tbody>
                 </table>
+                <details
+                  :if={report}
+                  id={"#{@id}-#{pool.name}-volume-new"}
+                  class="mt-3 rounded-lg border border-base-300 p-2"
+                >
+                  <summary class="cursor-pointer font-medium">New volume</summary>
+                  <.form
+                    for={to_form(%{}, as: :volume)}
+                    id={"#{@id}-#{pool.name}-volume-new-form"}
+                    phx-submit="volume_create"
+                    class="mt-2 flex flex-wrap items-end gap-2"
+                  >
+                    <input type="hidden" name="volume[agent]" value={@agent_id} />
+                    <input type="hidden" name="volume[pool]" value={pool.name} />
+                    <label>
+                      Name
+                      <input
+                        type="text"
+                        name="volume[name]"
+                        autocomplete="off"
+                        placeholder="data.qcow2"
+                        class="mt-1 block w-48 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono"
+                      />
+                    </label>
+                    <label>
+                      Size (GiB)
+                      <input
+                        type="number"
+                        min="1"
+                        name="volume[size_gb]"
+                        class="mt-1 block w-24 rounded-md border border-base-300 bg-base-100 px-2 py-1"
+                      />
+                    </label>
+                    <label>
+                      Format
+                      <select
+                        name="volume[format]"
+                        class="mt-1 block rounded-md border border-base-300 bg-base-100 px-2 py-1"
+                      >
+                        <option value="qcow2">qcow2</option>
+                        <option value="raw">raw</option>
+                      </select>
+                    </label>
+                    <button
+                      type="submit"
+                      id={"#{@id}-#{pool.name}-volume-new-submit"}
+                      class="rounded-md border border-primary bg-primary px-3 py-1 text-primary-content"
+                    >Create</button>
+                  </.form>
+                </details>
               </div>
             </td>
           </tr>

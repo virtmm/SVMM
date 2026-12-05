@@ -180,4 +180,57 @@ defmodule Svmm.Grpc.CommandEncoderTest do
                Events.parse_change_interface(ev)
     end
   end
+
+  test "disk, filesystem and volume commands carry their fields" do
+    assert {:ok, ev} =
+             encode(:change_disk, %{
+               vm_uuid: "u1",
+               op: :edit,
+               target: "vda",
+               pool: "",
+               volume: "",
+               path: "",
+               size_bytes: 0,
+               format: "",
+               bus: "",
+               cache: "none",
+               discard: "unmap",
+               io: "",
+               readonly: true,
+               shareable: nil,
+               delete_image: false
+             })
+
+    assert {:ok, %{op: :OP_EDIT, target: "vda", cache: "none", readonly: true, shareable: nil}} =
+             Events.parse_change_disk(ev)
+
+    assert {:ok, ev} =
+             encode(:change_filesystem, %{
+               vm_uuid: "u1",
+               op: :add,
+               source_dir: "/srv",
+               target: "d",
+               readonly: true
+             })
+
+    assert {:ok, %{op: :OP_ADD, source_dir: "/srv", target: "d", readonly: true}} =
+             Events.parse_change_filesystem(ev)
+
+    for {op, wire} <- [create: :OP_CREATE, resize: :OP_RESIZE, clone: :OP_CLONE] do
+      assert {:ok, ev} =
+               encode(:change_volume, %{
+                 op: op,
+                 pool: "p",
+                 name: "v",
+                 format: "qcow2",
+                 capacity_bytes: 5,
+                 backing: "",
+                 new_name: "w",
+                 new_pool: "q"
+               })
+
+      assert {:ok, %{op: ^wire, pool: "p", capacity_bytes: 5, new_name: "w"}} =
+               Events.parse_change_volume(ev)
+    end
+  end
 end

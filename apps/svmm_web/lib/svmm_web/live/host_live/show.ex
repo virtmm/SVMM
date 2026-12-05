@@ -51,7 +51,7 @@ defmodule SvmmWeb.HostLive.Show do
     "autostart" => "true",
     "start" => "true"
   }
-  @volume_actions [:list_volumes, :delete_volume]
+  @volume_actions [:list_volumes, :delete_volume, :change_volume]
   @vm_actions %{
     "start" => {:start_vm, %{}, "Start"},
     "stop" => {:stop_vm, %{force: false}, "Shut down"}
@@ -108,6 +108,7 @@ defmodule SvmmWeb.HostLive.Show do
       not own_connection?(socket, record.agent_id) -> {:noreply, socket}
       status != :ok -> {:noreply, put_flash(socket, :error, "Volumes: " <> failure_text(record))}
       action == :delete_volume -> {:noreply, put_flash(socket, :info, "Volume deleted.")}
+      action == :change_volume -> {:noreply, put_flash(socket, :info, "Volume updated.")}
       true -> {:noreply, socket}
     end
   end
@@ -206,6 +207,25 @@ defmodule SvmmWeb.HostLive.Show do
     end
   end
 
+  def handle_event("volume_create", %{"volume" => v}, socket),
+    do:
+      change_volume(socket, v, %{
+        op: :create,
+        format: v["format"],
+        capacity_bytes: gib(v["size_gb"])
+      })
+
+  def handle_event("volume_resize", %{"volume" => v}, socket),
+    do: change_volume(socket, v, %{op: :resize, capacity_bytes: gib(v["size_gb"])})
+
+  def handle_event("volume_clone", %{"volume" => v}, socket),
+    do:
+      change_volume(socket, v, %{
+        op: :clone,
+        new_name: String.trim(v["new_name"] || ""),
+        format: v["format"] || ""
+      })
+
   def handle_event("create_network", %{"network" => params}, socket) do
     agent = params["agent"]
 
@@ -245,6 +265,27 @@ defmodule SvmmWeb.HostLive.Show do
       end
     else
       _ -> {:noreply, put_flash(socket, :error, "That action is not available right now.")}
+    end
+  end
+
+  defp change_volume(socket, v, params) do
+    %{"agent" => agent, "pool" => pool} = v
+
+    if pool_known?(socket, agent, pool) do
+      submit_volume(
+        socket,
+        :change_volume,
+        Map.merge(%{agent_id: agent, pool: pool, name: String.trim(v["name"] || "")}, params)
+      )
+    else
+      {:noreply, put_flash(socket, :error, "That storage pool is not available.")}
+    end
+  end
+
+  defp gib(value) do
+    case Integer.parse(to_string(value)) do
+      {n, _} when n > 0 -> n * 1_073_741_824
+      _ -> 0
     end
   end
 

@@ -17,8 +17,17 @@ defmodule Svmm.VmDevices do
           format: String.t(),
           source: String.t(),
           type: String.t(),
+          cache: String.t(),
+          discard: String.t(),
+          io: String.t(),
           readonly?: boolean(),
           shareable?: boolean()
+        }
+  @type filesystem :: %{
+          driver: String.t(),
+          source: String.t(),
+          target: String.t(),
+          readonly?: boolean()
         }
   @type interface :: %{
           type: String.t(),
@@ -31,7 +40,8 @@ defmodule Svmm.VmDevices do
 
   @doc "Disks (hard disks, CD-ROMs, floppies) and network interfaces of the domain XML."
   @spec parse(String.t() | nil) ::
-          {:ok, %{disks: [disk()], interfaces: [interface()]}} | {:error, :invalid_xml}
+          {:ok, %{disks: [disk()], interfaces: [interface()], filesystems: [filesystem()]}}
+          | {:error, :invalid_xml}
   def parse(xml) when is_binary(xml) do
     if String.contains?(xml, ["<!DOCTYPE", "<!ENTITY"]) do
       {:error, :invalid_xml}
@@ -169,7 +179,8 @@ defmodule Svmm.VmDevices do
     {:ok,
      %{
        disks: doc |> nodes(~c"/domain/devices/disk") |> Enum.map(&disk/1),
-       interfaces: doc |> nodes(~c"/domain/devices/interface") |> Enum.map(&interface/1)
+       interfaces: doc |> nodes(~c"/domain/devices/interface") |> Enum.map(&interface/1),
+       filesystems: doc |> nodes(~c"/domain/devices/filesystem") |> Enum.map(&filesystem/1)
      }}
   catch
     _kind, _reason -> {:error, :invalid_xml}
@@ -185,6 +196,9 @@ defmodule Svmm.VmDevices do
       format: text(el, ~c"driver/@type"),
       source: disk_source(el, type),
       type: type,
+      cache: text(el, ~c"driver/@cache"),
+      discard: text(el, ~c"driver/@discard"),
+      io: text(el, ~c"driver/@io"),
       readonly?: nodes(el, ~c"readonly") != [],
       shareable?: nodes(el, ~c"shareable") != []
     }
@@ -205,6 +219,15 @@ defmodule Svmm.VmDevices do
   end
 
   defp disk_source(_el, _type), do: ""
+
+  defp filesystem(el) do
+    %{
+      driver: text(el, ~c"driver/@type", "path"),
+      source: text(el, ~c"source/@dir"),
+      target: text(el, ~c"target/@dir"),
+      readonly?: nodes(el, ~c"readonly") != []
+    }
+  end
 
   defp interface(el) do
     type = text(el, ~c"@type")

@@ -12,6 +12,7 @@ defmodule SvmmWeb.VmLive.Show do
   alias Svmm.Agents.Commands
   alias Svmm.Inventory
   alias SvmmWeb.{Format, XmlHighlight}
+  import SvmmWeb.DeviceComponents
 
   # Button name => {command action, params, label}, in the order they are shown.
   @actions [
@@ -173,6 +174,52 @@ defmodule SvmmWeb.VmLive.Show do
     end
   end
 
+  # The disk and share forms send "default" for "leave the libvirt default".
+  defp normalize_default(params),
+    do: Map.new(params, fn {k, v} -> {k, if(v == "default", do: "", else: v)} end)
+
+  # `existing` is the device the request is about (nil to add one): it must be one of the VM's.
+  defp submit_device(socket, action, label, params, existing \\ nil) do
+    %{agent_id: agent_id, uuid: uuid, vm: vm, devices: devices} = socket.assigns
+
+    with true <- vm.alive? and not socket.assigns.removed? and devices != :error,
+         true <- device_known?(devices, existing),
+         {:ok, _} <-
+           SvmmScheduler.submit(action, Map.merge(%{agent_id: agent_id, vm_uuid: uuid}, params)) do
+      {:noreply, socket}
+    else
+      {:error, :invalid_params} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "#{label}: the values are not valid. Check them and try again."
+         )}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, send_error("#{label} change", reason))}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "That device is not available.")}
+    end
+  end
+
+  defp device_known?(_devices, nil), do: true
+
+  defp device_known?(devices, {:disk, target}),
+    do: Enum.any?(devices.disks, &(&1.target == target))
+
+  defp device_known?(devices, {:share, target}),
+    do: Enum.any?(devices.filesystems, &(&1.target == target))
+
+  defp nic_result(socket, %{action: action, status: :ok})
+       when action in [:change_disk, :change_filesystem],
+       do: put_flash(socket, :info, "Saved.")
+
+  defp nic_result(socket, %{action: action} = record)
+       when action in [:change_disk, :change_filesystem],
+       do: put_flash(socket, :error, "Device change: " <> (failure_text(record) || "no answer."))
+
   defp nic_result(socket, %{action: :change_interface, status: :ok}),
     do: put_flash(socket, :info, "Interface updated.")
 
@@ -208,6 +255,33 @@ defmodule SvmmWeb.VmLive.Show do
         []
     end
   end
+
+  # What the host offers for attaching disks and sharing directories, from its reported capabilities.
+  defp device_opts(vm) do
+    host = Inventory.get_host(vm.host_uuid || "")
+    caps = host && host.capabilities
+
+    connection =
+      host && Enum.find(host.connections, &(&1.agent_id == vm.agent_id))
+
+    type = (connection && connection.connection_type) || :system
+    buses = ((caps || %{})[:domain] || %{})[:disk_bus_types]
+
+    %{
+      disk?: Svmm.Capabilities.allowed?(caps, :add_disk, type),
+      share?: Svmm.Capabilities.allowed?(caps, :shared_directories, type),
+      share_reason: Svmm.Capabilities.reason(:shared_directories),
+      buses: if(buses in [nil, []], do: ~w(virtio sata scsi), else: buses),
+      formats:
+        ((caps || %{})[:image_formats] || [])
+        |> Enum.filter(&(&1 in ~w(qcow2 raw)))
+        |> default_formats(),
+      pools: for(%{resources: %{pools: pools}} <- [connection], p <- pools, do: p.name)
+    }
+  end
+
+  defp default_formats([]), do: ~w(qcow2 raw)
+  defp default_formats(formats), do: formats
 
   defp running?(vm), do: vm.alive? and vm.effective_state in [:running, :blocked, :paused]
 
@@ -263,6 +337,67 @@ defmodule SvmmWeb.VmLive.Show do
       :error ->
         {:noreply, put_flash(socket, :error, "That interface action is not available.")}
     end
+  end
+
+  def handle_event("disk_add", %{"disk" => d}, socket) do
+    size = d["size_gb"] |> to_string() |> Integer.parse()
+
+    params =
+      %{
+        op: :add,
+        pool: d["pool"] || "",
+        volume: d["volume"] || "",
+        path: String.trim(d["path"] || "")
+      }
+      |> Map.merge(%{format: d["format"] || "", bus: d["bus"] || "", cache: d["cache"] || ""})
+      |> Map.put(
+        :size_bytes,
+        with({n, _} when n > 0 <- size, do: n * 1_073_741_824, else: (_ -> 0))
+      )
+
+    submit_device(socket, :change_disk, "Disk", normalize_default(params))
+  end
+
+  def handle_event("disk_edit", %{"disk" => %{"target" => target} = d}, socket) do
+    params =
+      normalize_default(%{
+        op: :edit,
+        target: target,
+        cache: d["cache"] || "",
+        discard: d["discard"] || "",
+        io: d["io"] || ""
+      })
+
+    params =
+      Map.merge(params, %{readonly: d["readonly"] == "true", shareable: d["shareable"] == "true"})
+
+    submit_device(socket, :change_disk, "Disk", params, {:disk, target})
+  end
+
+  def handle_event("disk_remove", %{"target" => target} = p, socket) do
+    params = %{op: :remove, target: target, delete_image: p["delete_image"] == "true"}
+    submit_device(socket, :change_disk, "Disk", params, {:disk, target})
+  end
+
+  def handle_event("share_add", %{"share" => s}, socket) do
+    params = %{
+      op: :add,
+      source_dir: String.trim(s["source_dir"] || ""),
+      target: String.trim(s["target"] || ""),
+      readonly: s["readonly"] == "true"
+    }
+
+    submit_device(socket, :change_filesystem, "Shared directory", params)
+  end
+
+  def handle_event("share_remove", %{"target" => target}, socket) do
+    submit_device(
+      socket,
+      :change_filesystem,
+      "Shared directory",
+      %{op: :remove, target: target},
+      {:share, target}
+    )
   end
 
   def handle_event("nic_add", %{"nic" => nic}, socket) do
@@ -506,6 +641,7 @@ defmodule SvmmWeb.VmLive.Show do
         )
         |> assign(:vnc_exposed, Svmm.VmDevices.vnc_exposed(vm.xml))
         |> assign(:iso_images, iso_images(vm))
+        |> assign(:device_opts, device_opts(vm))
         |> assign(:page_title, vm.name)
     end
   end
@@ -900,6 +1036,41 @@ defmodule SvmmWeb.VmLive.Show do
             storage pools you opened on the host page.
           </p>
         </div>
+
+        <.disk_rows
+          :if={@devices != :error and @operate? and @vm.alive? and @device_opts.disk?}
+          id="vm-disk-rows"
+          disks={@devices.disks}
+          running={running?(@vm)}
+        />
+        <.disk_add
+          :if={@devices != :error and @operate? and @vm.alive? and @device_opts.disk?}
+          id="vm-disk-add"
+          buses={@device_opts.buses}
+          formats={@device_opts.formats}
+          pools={@device_opts.pools}
+        />
+
+        <h2
+          :if={@devices != :error}
+          class="mb-2 mt-6 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Shared directories
+        </h2>
+        <.filesystems_table
+          :if={@devices != :error}
+          id="vm-shares"
+          filesystems={@devices.filesystems}
+          manage={@operate? and @vm.alive? and @device_opts.share?}
+          running={running?(@vm)}
+        />
+        <p
+          :if={@devices != :error and not @device_opts.share?}
+          id="vm-shares-reason"
+          class="mt-2 text-xs text-base-content/60"
+        >
+          {@device_opts.share_reason}
+        </p>
 
         <h2
           :if={@devices != :error}

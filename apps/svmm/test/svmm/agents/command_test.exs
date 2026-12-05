@@ -23,6 +23,9 @@ defmodule Svmm.Agents.CommandTest do
              :create_pool,
              :pool_action,
              :change_interface,
+             :change_disk,
+             :change_filesystem,
+             :change_volume,
              :full_refresh
            ]
   end
@@ -293,6 +296,100 @@ defmodule Svmm.Agents.CommandTest do
       end
 
       assert {:error, :invalid_params} = Command.build("c", :change_interface, %{op: :add})
+    end
+  end
+
+  describe "disks, shared directories and volumes" do
+    test "change_disk needs one source to add, and a target to edit" do
+      vm = %{vm_uuid: "u1"}
+
+      assert {:ok, %{params: %{op: :add, path: "/i/a.qcow2", readonly: nil, delete_image: false}}} =
+               Command.build("c", :change_disk, Map.merge(vm, %{op: :add, path: "/i/a.qcow2"}))
+
+      assert {:ok, %{params: %{size_bytes: 1_073_741_824, pool: "p"}}} =
+               Command.build(
+                 "c",
+                 :change_disk,
+                 Map.merge(vm, %{op: :add, pool: "p", size_bytes: 1_073_741_824})
+               )
+
+      assert {:ok, %{params: %{op: :edit, target: "vda", cache: "none", readonly: true}}} =
+               Command.build(
+                 "c",
+                 :change_disk,
+                 Map.merge(vm, %{op: :edit, target: "vda", cache: "none", readonly: true})
+               )
+
+      for bad <- [
+            %{op: :add},
+            %{op: :add, path: "/i/a", volume: "v", pool: "p"},
+            %{op: :add, volume: "v"},
+            %{op: :edit},
+            %{op: :edit, target: "../x"},
+            %{op: :remove, target: "vda", bus: "floppy"},
+            %{op: :edit, target: "vda", cache: "fast"},
+            %{op: :add, path: "relative"},
+            %{op: :edit, target: "vda", readonly: "yes"}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :change_disk, Map.merge(vm, bad)),
+               inspect(bad)
+      end
+    end
+
+    test "change_filesystem needs an absolute directory and a tag" do
+      vm = %{vm_uuid: "u1"}
+
+      assert {:ok, %{params: %{op: :add, source_dir: "/srv/d", target: "d", readonly: false}}} =
+               Command.build(
+                 "c",
+                 :change_filesystem,
+                 Map.merge(vm, %{op: :add, source_dir: "/srv/d", target: "d"})
+               )
+
+      assert {:ok, %{params: %{op: :remove, target: "d"}}} =
+               Command.build("c", :change_filesystem, Map.merge(vm, %{op: :remove, target: "d"}))
+
+      for bad <- [
+            %{op: :add, source_dir: "rel", target: "d"},
+            %{op: :add, source_dir: "/srv", target: ""},
+            %{op: :add, source_dir: "/srv", target: "a b"},
+            %{op: :edit, target: "d"}
+          ] do
+        assert {:error, :invalid_params} =
+                 Command.build("c", :change_filesystem, Map.merge(vm, bad)),
+               inspect(bad)
+      end
+    end
+
+    test "change_volume checks the operation" do
+      assert {:ok, %{params: %{op: :create, capacity_bytes: 1024, format: "qcow2"}}} =
+               Command.build("c", :change_volume, %{
+                 op: :create,
+                 pool: "p",
+                 name: "v.qcow2",
+                 format: "qcow2",
+                 capacity_bytes: 1024
+               })
+
+      assert {:ok, %{params: %{op: :clone, new_name: "w.qcow2", new_pool: "q"}}} =
+               Command.build("c", :change_volume, %{
+                 op: :clone,
+                 pool: "p",
+                 name: "v",
+                 new_name: "w.qcow2",
+                 new_pool: "q"
+               })
+
+      for bad <- [
+            %{op: :create, pool: "p", name: "v"},
+            %{op: :resize, pool: "p", name: "v", capacity_bytes: 0},
+            %{op: :clone, pool: "p", name: "v"},
+            %{op: :create, pool: "p", name: "a/b", capacity_bytes: 1},
+            %{op: :create, pool: "p", name: "v", capacity_bytes: 1, format: "Q C"},
+            %{op: :resize, pool: "p", name: "v", capacity_bytes: 1, backing: "/x"}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :change_volume, bad), inspect(bad)
+      end
     end
   end
 

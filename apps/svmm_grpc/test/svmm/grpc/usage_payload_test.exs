@@ -85,7 +85,8 @@ defmodule Svmm.Grpc.UsagePayloadTest do
           type: "dir",
           path: "/var/lib/libvirt/images",
           capacity_bytes: 100,
-          volume_count: 3
+          volume_count: 3,
+          source: "nas:/export"
         }
       ]
     }
@@ -97,7 +98,14 @@ defmodule Svmm.Grpc.UsagePayloadTest do
 
     assert net.address == "192.168.122.1/24"
 
-    assert %{name: "images", type: "dir", capacity_bytes: 100, volume_count: 3, active: false} =
+    assert %{
+             name: "images",
+             type: "dir",
+             capacity_bytes: 100,
+             volume_count: 3,
+             active: false,
+             source: "nas:/export"
+           } =
              pool
   end
 end

@@ -24,6 +24,14 @@ defmodule SvmmWeb.API.ClusterController do
     end
   end
 
+  @doc "The networking and storage findings of a cluster (`Svmm.ClusterCheck`)."
+  def checks(conn, %{"id" => id}) do
+    with :ok <- authorize(conn, :read),
+         {:ok, _cluster} <- visible_cluster(conn, id) do
+      json(conn, %{checks: Svmm.ClusterCheck.for_cluster(id)})
+    end
+  end
+
   def create(conn, %{"name" => name}) do
     conn = audit(conn, "cluster.create", name)
 

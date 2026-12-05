@@ -21,6 +21,7 @@ defmodule SvmmWeb.Permissions do
     SvmmWeb.AccountLive.Password => :view,
     SvmmWeb.UserLive.Index => :admin,
     SvmmWeb.ClusterLive.Index => :read,
+    SvmmWeb.ClusterLive.Show => :read,
     SvmmWeb.HostLive.Index => :read,
     SvmmWeb.HostLive.Show => :read,
     SvmmWeb.VmLive.Index => :view,
@@ -30,6 +31,7 @@ defmodule SvmmWeb.Permissions do
   }
 
   @open_events %{
+    SvmmWeb.ClusterLive.Show => :all,
     SvmmWeb.VmLive.Index => :all,
     SvmmWeb.HostLive.Index => :all,
     SvmmWeb.VmLive.Show => ~w(open_console close_console console_ended),
@@ -52,7 +54,7 @@ defmodule SvmmWeb.Permissions do
   @self_audited [SvmmWeb.AccountLive.Tokens, SvmmWeb.AccountLive.Password, SvmmWeb.UserLive.Index]
 
   # Parameters that are safe to keep in the audit trail.
-  @safe_keys ~w(uuid agent agent_id name op pool mac target username id role action type source)
+  @safe_keys ~w(uuid agent agent_id name op pool mac target username id role action type source size_bytes format)
 
   @doc "The permission a page needs, or `nil` for a page this table does not know."
   @spec page(module()) :: atom() | nil

@@ -9,7 +9,10 @@ defmodule Svmm.Grpc.CommandEncoder do
   alias Io.Cloudevents.V1.CloudEvent
 
   alias Svmm.Agent.V1.{
+    ChangeDiskCommand,
+    ChangeFilesystemCommand,
     ChangeInterfaceCommand,
+    ChangeVolumeCommand,
     CreateNetworkCommand,
     CreatePoolCommand,
     VmSpec
@@ -122,6 +125,55 @@ defmodule Svmm.Grpc.CommandEncoder do
     {:ok, Events.new_change_interface(id, cmd)}
   end
 
+  def to_cloud_event(%Command{id: id, action: :change_disk, params: p}) do
+    cmd = %ChangeDiskCommand{
+      vm_uuid: p.vm_uuid,
+      op: edit_op(p.op),
+      target: p.target,
+      pool: p.pool,
+      volume: p.volume,
+      path: p.path,
+      size_bytes: p.size_bytes,
+      format: p.format,
+      bus: p.bus,
+      cache: p.cache,
+      discard: p.discard,
+      io: p.io,
+      readonly: p.readonly,
+      shareable: p.shareable,
+      delete_image: p.delete_image
+    }
+
+    {:ok, Events.new_change_disk(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :change_filesystem, params: p}) do
+    cmd = %ChangeFilesystemCommand{
+      vm_uuid: p.vm_uuid,
+      op: edit_op(p.op),
+      source_dir: p.source_dir,
+      target: p.target,
+      readonly: p.readonly
+    }
+
+    {:ok, Events.new_change_filesystem(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :change_volume, params: p}) do
+    cmd = %ChangeVolumeCommand{
+      op: volume_op(p.op),
+      pool: p.pool,
+      name: p.name,
+      format: p.format,
+      capacity_bytes: p.capacity_bytes,
+      backing: p.backing,
+      new_name: p.new_name,
+      new_pool: p.new_pool
+    }
+
+    {:ok, Events.new_change_volume(id, cmd)}
+  end
+
   def to_cloud_event(%Command{id: id, action: :full_refresh}),
     do: {:ok, Events.new_full_refresh(id)}
 
@@ -167,6 +219,14 @@ defmodule Svmm.Grpc.CommandEncoder do
   defp pool_op(:autostart_on), do: :ACTION_AUTOSTART_ON
   defp pool_op(:autostart_off), do: :ACTION_AUTOSTART_OFF
   defp pool_op(:refresh), do: :ACTION_REFRESH
+
+  defp edit_op(:add), do: :OP_ADD
+  defp edit_op(:edit), do: :OP_EDIT
+  defp edit_op(:remove), do: :OP_REMOVE
+
+  defp volume_op(:create), do: :OP_CREATE
+  defp volume_op(:resize), do: :OP_RESIZE
+  defp volume_op(:clone), do: :OP_CLONE
 
   defp interface_op(:add), do: :OP_ADD
   defp interface_op(:edit), do: :OP_EDIT

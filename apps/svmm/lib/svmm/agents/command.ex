@@ -39,6 +39,13 @@ defmodule Svmm.Agents.Command do
       `mac` (empty on `:add` for a generated one), `new_mac` (`:edit`, shut-off VMs only), `type`
       (`"network"`, `"bridge"` or `"user"`), `source`, `model` (default virtio), `link_up` (`:set_link`).
       Applied to the running VM and the saved definition; `:edit` changes the definition only.
+    * `:change_disk` - `vm_uuid`, `op` (`:add`, `:edit` or `:remove`), `target` (device name, `""` on `:add` for the next free one),
+      `pool` + `volume` or `path` (an absolute image) or `size_bytes` (a new image in `pool`) on `:add`, `format`, `bus`, `cache`,
+      `discard`, `io` (allow-listed, `""` is the default), `readonly` and `shareable` (`nil` leaves it), `delete_image` (`:remove`).
+    * `:change_filesystem` - `vm_uuid`, `op` (`:add` or `:remove`), `source_dir` (absolute), `target` (the mount tag), `readonly`;
+      the saved definition of a shut-off VM only (virtiofs).
+    * `:change_volume` - `op` (`:create`, `:resize` or `:clone`), `pool`, `name`, `format`, `capacity_bytes` (`:create`, `:resize`),
+      `backing` (`:create`), `new_name` and `new_pool` (`:clone`, optional `format` converts).
     * `:full_refresh` - none; the agent resends registration, VMs and sync
 
   Build commands with `build/3`, which validates them. The `id` identifies the
@@ -69,6 +76,9 @@ defmodule Svmm.Agents.Command do
           | :create_pool
           | :pool_action
           | :change_interface
+          | :change_disk
+          | :change_filesystem
+          | :change_volume
           | :full_refresh
   @type t :: %__MODULE__{
           action: action() | atom() | String.t(),
@@ -95,6 +105,9 @@ defmodule Svmm.Agents.Command do
     :create_pool,
     :pool_action,
     :change_interface,
+    :change_disk,
+    :change_filesystem,
+    :change_volume,
     :full_refresh
   ]
   @max_xml 1_048_576
@@ -105,6 +118,15 @@ defmodule Svmm.Agents.Command do
   @pool_ops [:start, :stop, :delete, :autostart_on, :autostart_off, :refresh]
   @interface_ops [:add, :edit, :remove, :set_link]
   @interface_types ["", "network", "bridge", "user"]
+  @disk_ops [:add, :edit, :remove]
+  @disk_buses ["", "virtio", "scsi", "sata", "ide", "usb"]
+  @disk_caches ["", "default", "none", "writeback", "writethrough", "directsync", "unsafe"]
+  @disk_discards ["", "default", "unmap", "ignore"]
+  @disk_ios ["", "default", "native", "threads", "io_uring"]
+  @volume_ops [:create, :resize, :clone]
+  @max_bytes 1_099_511_627_776 * 64
+  @word ~r/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+  @format ~r/^[a-z0-9]{1,16}$/
   @mac ~r/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/
   @vm_actions [:start_vm, :reboot_vm, :pause_vm, :resume_vm]
 
@@ -295,7 +317,114 @@ defmodule Svmm.Agents.Command do
     end
   end
 
+  defp normalize(:change_disk, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         op when op in @disk_ops <- Map.get(params, :op),
+         target when is_binary(target) <- Map.get(params, :target, ""),
+         true <- (target == "" and op == :add) or Regex.match?(~r/^[a-z]{2,5}$/, target),
+         pool when is_binary(pool) <- Map.get(params, :pool, ""),
+         true <- pool == "" or match?({:ok, _}, text_param(params, :pool)),
+         volume when is_binary(volume) <- Map.get(params, :volume, ""),
+         true <- volume == "" or match?({:ok, _}, text_param(params, :volume)),
+         path when is_binary(path) <- Map.get(params, :path, ""),
+         true <- path == "" or path?(path),
+         size when is_integer(size) and size >= 0 and size <= @max_bytes <-
+           Map.get(params, :size_bytes, 0),
+         format when is_binary(format) <- Map.get(params, :format, ""),
+         true <- format == "" or Regex.match?(@format, format),
+         bus when bus in @disk_buses <- Map.get(params, :bus, ""),
+         cache when cache in @disk_caches <- Map.get(params, :cache, ""),
+         discard when discard in @disk_discards <- Map.get(params, :discard, ""),
+         io when io in @disk_ios <- Map.get(params, :io, ""),
+         {:ok, readonly} <- optional_boolean(params, :readonly),
+         {:ok, shareable} <- optional_boolean(params, :shareable),
+         {:ok, flags} <- booleans(params, [:delete_image]),
+         true <- op != :add or disk_source?(pool, volume, path, size) do
+      {:ok,
+       Map.merge(
+         %{
+           vm_uuid: uuid,
+           op: op,
+           target: target,
+           pool: pool,
+           volume: volume,
+           path: path,
+           size_bytes: size,
+           format: format,
+           bus: bus,
+           cache: cache,
+           discard: discard,
+           io: io,
+           readonly: readonly,
+           shareable: shareable
+         },
+         flags
+       )}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:change_filesystem, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         op when op in [:add, :remove] <- Map.get(params, :op),
+         dir when is_binary(dir) <- Map.get(params, :source_dir, ""),
+         true <- op == :remove or path?(dir),
+         target when is_binary(target) <- Map.get(params, :target, ""),
+         true <- Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._-]{0,35}$/, target),
+         {:ok, flags} <- booleans(params, [:readonly]) do
+      {:ok, Map.merge(%{vm_uuid: uuid, op: op, source_dir: dir, target: target}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:change_volume, params) do
+    with op when op in @volume_ops <- Map.get(params, :op),
+         {:ok, pool} <- text_param(params, :pool),
+         {:ok, name} <- text_param(params, :name),
+         format when is_binary(format) <- Map.get(params, :format, ""),
+         true <- format == "" or Regex.match?(@format, format),
+         cap when is_integer(cap) and cap >= 0 and cap <= @max_bytes <-
+           Map.get(params, :capacity_bytes, 0),
+         true <- op == :clone or cap > 0,
+         backing when is_binary(backing) <- Map.get(params, :backing, ""),
+         true <- backing == "" or (op == :create and path?(backing)),
+         new_name when is_binary(new_name) <- Map.get(params, :new_name, ""),
+         true <- op != :clone or Regex.match?(@word, new_name),
+         new_pool when is_binary(new_pool) <- Map.get(params, :new_pool, ""),
+         true <- new_pool == "" or Regex.match?(@word, new_pool) do
+      {:ok,
+       %{
+         op: op,
+         pool: pool,
+         name: name,
+         format: format,
+         capacity_bytes: cap,
+         backing: backing,
+         new_name: new_name,
+         new_pool: new_pool
+       }}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
   defp normalize(:full_refresh, _params), do: {:ok, %{}}
+
+  # A new disk comes from a volume, an image path or a size (a new image), exactly one.
+  defp disk_source?(pool, volume, path, size) do
+    sources = [volume != "", path != "", size > 0]
+    Enum.count(sources, & &1) == 1 and (volume == "" or pool != "") and (size == 0 or pool != "")
+  end
+
+  defp optional_boolean(params, key) do
+    case Map.get(params, key) do
+      nil -> {:ok, nil}
+      value when is_boolean(value) -> {:ok, value}
+      _ -> {:error, :invalid_params}
+    end
+  end
 
   defp mac_param(params, key) do
     case Map.get(params, key, "") do

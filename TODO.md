@@ -60,7 +60,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 - [x] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
 - [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
-- [ ] **Cluster network check**: compare the virtual networks and bridges of the hosts of a cluster (same names, mode, subnet, bridge; host bridge up with its uplink; MTU) and say which hosts a VM could not start or migrate to because its network is missing there. The host interface data is reported now, this is the check on top *(goal 3 of the wiki)*
+- [x] **Cluster network check** (cluster page `/clusters/:id`, REST `GET /clusters/:id/checks`; `Svmm.ClusterCheck`; mocks only): compare the virtual networks and bridges of the hosts of a cluster (same names, mode, subnet, bridge; host bridge up with its uplink; MTU) and say which hosts a VM could not start or migrate to because its network is missing there. The host interface data is reported now, this is the check on top *(goal 3 of the wiki)*
 - [ ] NIC source picker: offer the host's bridges and the virtual networks in the add/edit form instead of free text, and refuse a source the host does not have
 - [ ] Show the DHCP leases of a virtual network, and edit a network (DHCP range, domain, autostart, forward mode) *(spec: `network.md` §1)*
 - [ ] NIC options: MTU, VLAN tag, bandwidth limit, multiqueue, macvtap (`direct`) and Open vSwitch sources *(spec: `network.md` §3)*
@@ -69,19 +69,19 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] VM NICs: add, edit, remove, plug/unplug, live and in the saved definition (VM page and REST API; mocks only, not tried against a real libvirt). User-mode port forwards are not done *(spec: `network.md` §3, §4)*
 - [ ] Out-of-band management network: server and agent traffic (gRPC commands and events, heartbeats, Erlang distribution and replication) bind to and connect over their own interface and address, separate from (1) the API and UI network, (2) VM-to-VM traffic and (3) user-to-VM traffic. Needs a separate listen address for gRPC and for distribution, the agent connecting through it, and the console tunnel choosing its network; document the firewall layout
 - [x] Storage pools: list, create (dir and NFS), start, stop, delete (refused while a VM has a disk in it, optionally with its volumes), autostart, refresh (host page and REST API; mocks only). Other pool types (LVM, iSCSI, ...) are not done *(spec: `storage.md` §2)*
-- [~] Volumes: list and delete done (on demand, cached with age, in-use protection); create and usage graph not yet *(spec: `storage.md` §3)*
-- [ ] VM disks: add (new, existing, path), edit, detach with optional image delete *(spec: `storage.md` §4)*
-- [ ] Disk options in the add/edit form: bus and controller model, cache, discard (TRIM), io mode, iothread, read-only, shareable; offer only what the host reports (`disk_devices`, `disk_models`, `disk_bus_types`)
-- [ ] Volumes: create (`raw`, `qcow2`, backing file), resize (online with `virDomainBlockResize`, offline with `qemu-img`), clone, convert format; offer only the host's `image_formats`
+- [~] Volumes: list, delete, create, resize (grow) and clone with format conversion (host page and REST; mocks only); usage graph not yet *(spec: `storage.md` §3)*
+- [x] VM disks: add (new volume, existing volume, path), edit, detach with optional image delete (VM page and REST; mocks only) *(spec: `storage.md` §4)*
+- [~] Disk options in the add/edit form: bus, cache, discard (TRIM), io mode, read-only and shareable are done; controller model and iothread are not; offer only what the host reports (`disk_devices`, `disk_models`, `disk_bus_types`)
+- [x] Volumes: create (`raw`, `qcow2`, backing file), resize (online with `virDomainBlockResize`), clone, convert format (the form offers qcow2 and raw; the host's `image_formats` do not filter it yet); offer only the host's `image_formats`
 - [ ] Upload an ISO or image to a pool, and download one from a URL on the host
-- [ ] **Cluster storage check**: a pool that should be shared (NFS, iSCSI, Ceph) is defined the same on every host of the cluster (name, source, target, mounted, free space), so a VM can migrate; flag a pool that differs or is nearly full
+- [x] **Cluster storage check** (same page; pools identical on every host, inactive, nearly full): a pool that should be shared (NFS, iSCSI, Ceph) is defined the same on every host of the cluster (name, source, target, mounted, free space), so a VM can migrate; flag a pool that differs or is nearly full
 - [ ] Pool capacity alerts and over-commit warning for thin (qcow2) images; per-VM disk I/O in the usage report
 - [ ] More pool types: LVM, iSCSI, Ceph RBD, ZFS, disk; pool `build`
 - [ ] VM snapshots (internal and external), revert and delete; the gates exist, the commands do not
 - [ ] VM backup: full and incremental through the libvirt backup API
 - [x] CD-ROM insert and eject (`change_media`, VM page; not tried against a real libvirt) *(spec: `storage.md` §4.5)*
 - [ ] Host device passthrough add/remove *(spec: `vm.md` §9.5)*
-- [ ] Shared directories (virtiofs): add and remove a share on a VM (`<filesystem>` plus shared memory backing, `<memoryBacking><source type="memfd"/><access mode="shared"/>`), the gate and capabilities are done *(spec: `vm.md` §9.6)*
+- [x] Shared directories (virtiofs): add and remove a share on a shut-off VM (VM page and REST; mocks only) (`<filesystem>` plus shared memory backing, `<memoryBacking><source type="memfd"/><access mode="shared"/>`), the gate and capabilities are done *(spec: `vm.md` §9.6)*
 
 ## 5. Consoles & Logs
 

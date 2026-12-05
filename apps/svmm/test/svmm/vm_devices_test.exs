@@ -39,10 +39,25 @@ defmodule Svmm.VmDevicesTest do
   </domain>
   """
 
+  test "reads the shared directories and the disk driver options" do
+    xml =
+      "<domain><devices><disk type='file' device='disk'><driver type='raw' cache='none' discard='unmap' io='native'/>" <>
+        "<source file='/a'/><target dev='vda'/></disk>" <>
+        "<filesystem type='mount'><driver type='virtiofs'/><source dir='/srv/d'/><target dir='d'/><readonly/></filesystem></devices></domain>"
+
+    assert {:ok, %{disks: [%{cache: "none", discard: "unmap", io: "native"}], filesystems: [fs]}} =
+             VmDevices.parse(xml)
+
+    assert fs == %{driver: "virtiofs", source: "/srv/d", target: "d", readonly?: true}
+  end
+
   test "reads the disks" do
     assert {:ok, %{disks: [vda, cdrom, volume, rbd, block]}} = VmDevices.parse(@xml)
 
     assert vda == %{
+             cache: "",
+             discard: "",
+             io: "",
              device: "disk",
              target: "vda",
              bus: "virtio",

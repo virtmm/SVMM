@@ -132,11 +132,20 @@ defmodule SvmmWeb.ClusterLive.Index do
                   </button>
                 </form>
                 <span
-                  :if={@editing != c.id or c.id == nil}
-                  class={c.id == nil && "italic text-base-content/70"}
+                  :if={(@editing != c.id or c.id == nil) and c.id == nil}
+                  class="italic text-base-content/70"
                 >
                   {c.name}
                 </span>
+                <.link
+                  :if={@editing != c.id and c.id != nil}
+                  navigate={~p"/clusters/#{c.id}"}
+                  id={"cluster-link-#{c.id}"}
+                  class="hover:underline"
+                  title="Networks and storage checks"
+                >
+                  {c.name}
+                </.link>
               </td>
               <td class="px-4 py-2 tabular-nums">
                 <.link

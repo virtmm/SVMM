@@ -181,6 +181,14 @@ defmodule SvmmWeb.APITest do
   end
 
   describe "reading, scoped to clusters" do
+    test "checks of a cluster are returned, and 404 for another operator's cluster",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      body = json_response(call(conn, :get, "/api/v1/clusters/#{ctx.a.id}/checks", secret), 200)
+      assert is_list(body["checks"])
+      assert call(conn, :get, "/api/v1/clusters/#{ctx.b.id}/checks", secret).status == 404
+    end
+
     test "an operator sees only the VMs of their clusters", %{conn: conn, users: u} = ctx do
       secret = token(u, "power_user")
       body = json_response(call(conn, :get, "/api/v1/vms", secret), 200)
@@ -362,6 +370,108 @@ defmodule SvmmWeb.APITest do
       assert call(conn, :get, base, token(u, "viewer")).status == 200
       assert call(conn, :post, base, token(u, "viewer"), %{"type" => "user"}).status == 403
       refute_receive {:sent, _, _}
+    end
+
+    test "disks and shared directories: change, scoped and checked",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      vm = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}"
+
+      body = json_response(call(conn, :get, vm <> "/disks", secret), 200)
+      assert [%{"target" => "vda"}, %{"target" => "sda"}] = body["disks"]
+
+      assert [] =
+               json_response(call(conn, :get, vm <> "/filesystems", secret), 200)["filesystems"]
+
+      assert call(conn, :post, vm <> "/disks", secret, %{
+               "pool" => "images",
+               "size_bytes" => 1_073_741_824,
+               "format" => "qcow2"
+             }).status == 202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :change_disk,
+                        params: %{op: :add, pool: "images", size_bytes: 1_073_741_824}
+                      }}
+
+      assert call(conn, :patch, vm <> "/disks/vda", secret, %{
+               "cache" => "none",
+               "readonly" => true
+             }).status == 202
+
+      assert_receive {:sent, _,
+                      %{params: %{op: :edit, target: "vda", cache: "none", readonly: true}}}
+
+      assert call(conn, :delete, vm <> "/disks/vda", secret, %{"delete_image" => true}).status ==
+               202
+
+      assert_receive {:sent, _, %{params: %{op: :remove, target: "vda", delete_image: true}}}
+
+      assert call(conn, :delete, vm <> "/disks/vdz", secret).status == 404
+      assert call(conn, :post, vm <> "/disks", secret, %{}).status == 422
+
+      assert call(conn, :post, vm <> "/filesystems", secret, %{
+               "source_dir" => "/srv/x",
+               "target" => "x"
+             }).status == 202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :change_filesystem,
+                        params: %{op: :add, target: "x", source_dir: "/srv/x"}
+                      }}
+
+      assert call(conn, :delete, vm <> "/filesystems/nope", secret).status == 404
+
+      assert call(conn, :post, vm <> "/filesystems", secret, %{
+               "source_dir" => "rel",
+               "target" => "x"
+             }).status == 422
+
+      other = "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}/disks"
+      assert call(conn, :get, other, secret).status == 404
+
+      assert call(conn, :post, vm <> "/disks", token(u, "viewer"), %{"path" => "/a"}).status ==
+               403
+
+      refute_receive {:sent, _, _}
+    end
+
+    test "volumes: create, resize and clone", %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+      pools = "/api/v1/connections/#{ctx.vm_a.agent}/pools/images/volumes"
+
+      assert call(conn, :post, pools, secret, %{
+               "name" => "d.qcow2",
+               "format" => "qcow2",
+               "capacity_bytes" => 1024
+             }).status == 202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :change_volume,
+                        params: %{op: :create, name: "d.qcow2", capacity_bytes: 1024}
+                      }}
+
+      assert call(conn, :post, pools <> "/d.qcow2/resize", secret, %{"capacity_bytes" => 2048}).status ==
+               202
+
+      assert_receive {:sent, _, %{params: %{op: :resize, capacity_bytes: 2048}}}
+
+      assert call(conn, :post, pools <> "/d.qcow2/clone", secret, %{
+               "clone_to" => "e.raw",
+               "format" => "raw"
+             }).status == 202
+
+      assert_receive {:sent, _, %{params: %{op: :clone, new_name: "e.raw", format: "raw"}}}
+
+      assert call(conn, :post, pools <> "/d.qcow2/resize", secret, %{}).status == 422
+
+      assert call(conn, :post, pools, token(u, "viewer"), %{
+               "name" => "x",
+               "capacity_bytes" => 1
+             }).status == 403
     end
 
     test "virtual networks: create and act, scoped and checked", %{conn: conn, users: u} = ctx do

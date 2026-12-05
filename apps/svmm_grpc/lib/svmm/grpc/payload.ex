@@ -165,6 +165,7 @@ defmodule Svmm.Grpc.Payload do
       autostart: p.autostart,
       type: p.type,
       path: p.path,
+      source: p.source,
       capacity_bytes: p.capacity_bytes,
       allocation_bytes: p.allocation_bytes,
       available_bytes: p.available_bytes,
