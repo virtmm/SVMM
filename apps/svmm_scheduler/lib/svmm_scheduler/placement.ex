@@ -2,7 +2,7 @@ defmodule SvmmScheduler.Placement do
   @moduledoc """
   Chooses the agent that runs an action. Pure: it reads the VM list it is given.
 
-    * VM actions (`:start_vm`, `:stop_vm`, `:delete_vm`, `:reboot_vm`, `:pause_vm`, `:resume_vm`)
+    * VM actions (`:start_vm`, `:stop_vm`, `:delete_vm`, `:change_media`, `:reboot_vm`, `:pause_vm`, `:resume_vm`)
       run on the agent that owns the VM. The VM must be known, and its host alive.
     * `:open_console` runs on the agent that owns the VM too. A VNC console needs a **system**
       connection (a user-level libvirt does not offer one we can relay); a serial console
@@ -16,8 +16,25 @@ defmodule SvmmScheduler.Placement do
   Anything else is refused by `target/4`.
   """
 
-  @vm_actions [:start_vm, :stop_vm, :delete_vm, :reboot_vm, :pause_vm, :resume_vm, :open_console]
-  @agent_actions [:ping, :full_refresh, :define_vm, :create_network, :network_action]
+  @vm_actions [
+    :start_vm,
+    :stop_vm,
+    :delete_vm,
+    :change_media,
+    :reboot_vm,
+    :pause_vm,
+    :resume_vm,
+    :open_console
+  ]
+  @agent_actions [
+    :ping,
+    :full_refresh,
+    :define_vm,
+    :list_volumes,
+    :delete_volume,
+    :create_network,
+    :network_action
+  ]
 
   @doc "Actions that target an existing VM."
   @spec vm_actions() :: [atom()]

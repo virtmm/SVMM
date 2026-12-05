@@ -13,7 +13,8 @@ defmodule Svmm.Grpc.Payload do
     HostHardware,
     HostResources,
     NetworkInterface,
-    OperatingSystem
+    OperatingSystem,
+    PoolVolumes
   }
 
   alias Svmm.Agent.V1.{Registration, Vm, VmSyncComplete, VmUsage}
@@ -58,6 +59,23 @@ defmodule Svmm.Grpc.Payload do
     %{
       networks: Enum.map(res.networks, &network/1),
       pools: Enum.map(res.pools, &pool/1)
+    }
+  end
+
+  def from_proto(:pool_volumes, %PoolVolumes{} = res) do
+    %{
+      pool: res.pool,
+      truncated: res.truncated,
+      volumes:
+        Enum.map(res.volumes, fn v ->
+          %{
+            name: v.name,
+            path: v.path,
+            format: v.format,
+            capacity_bytes: v.capacity_bytes,
+            allocation_bytes: v.allocation_bytes
+          }
+        end)
     }
   end
 

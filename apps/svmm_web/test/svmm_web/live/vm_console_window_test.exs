@@ -90,6 +90,10 @@ defmodule SvmmWeb.VmConsoleWindowTest do
     assert has_element?(view, "#vm-console-panel")
     open_before = Svmm.Console.count()
     assert has_element?(view, "#pop-out-console[target=_blank]")
+    assert has_element?(view, "#vm-console-panel #console-toolbar")
+    assert has_element?(view, "#console-ctrl-alt-del")
+    assert has_element?(view, "#console-fullscreen")
+    assert has_element?(view, "#console-keys option[value=alt-tab]")
 
     # Both links open the window, and the event they send closes the inline console.
     view |> element("#pop-out-console") |> render_click()
@@ -108,6 +112,7 @@ defmodule SvmmWeb.VmConsoleWindowTest do
 
     view |> element("#vm-action-serial") |> render_click()
     assert has_element?(view, "#vm-console-panel")
+    refute has_element?(view, "#console-toolbar")
     refute has_element?(view, "#pop-out-console")
   end
 

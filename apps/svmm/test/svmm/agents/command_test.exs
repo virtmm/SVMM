@@ -9,6 +9,9 @@ defmodule Svmm.Agents.CommandTest do
              :start_vm,
              :stop_vm,
              :delete_vm,
+             :list_volumes,
+             :delete_volume,
+             :change_media,
              :reboot_vm,
              :pause_vm,
              :resume_vm,
@@ -57,6 +60,35 @@ defmodule Svmm.Agents.CommandTest do
       assert {:error, :invalid_params} =
                Command.build("c1", :delete_vm, %{vm_uuid: "u", remove_paths: bad})
     end
+  end
+
+  test "volume and media commands validate their names and paths" do
+    assert {:ok, %{params: %{pool: "images"}}} =
+             Command.build("c", :list_volumes, %{pool: "images"})
+
+    assert {:error, :invalid_params} = Command.build("c", :list_volumes, %{pool: ""})
+    assert {:error, :invalid_params} = Command.build("c", :list_volumes, %{pool: "a/b"})
+
+    assert {:ok, %{params: %{pool: "p", name: "a.qcow2"}}} =
+             Command.build("c", :delete_volume, %{pool: "p", name: "a.qcow2"})
+
+    assert {:error, :invalid_params} =
+             Command.build("c", :delete_volume, %{pool: "p", name: "../x"})
+
+    assert {:error, :invalid_params} = Command.build("c", :delete_volume, %{pool: "p"})
+
+    assert {:ok, %{params: %{vm_uuid: "u", target: "sda", path: "/i/a.iso"}}} =
+             Command.build("c", :change_media, %{vm_uuid: "u", target: "sda", path: "/i/a.iso"})
+
+    assert {:ok, %{params: %{path: ""}}} =
+             Command.build("c", :change_media, %{vm_uuid: "u", target: "sda"})
+
+    for bad <- ["relative.iso", "/a\nb", 5] do
+      assert {:error, :invalid_params} =
+               Command.build("c", :change_media, %{vm_uuid: "u", target: "sda", path: bad})
+    end
+
+    assert {:error, :invalid_params} = Command.build("c", :change_media, %{vm_uuid: "u"})
   end
 
   test "stop_vm requires a vm_uuid and a boolean force" do

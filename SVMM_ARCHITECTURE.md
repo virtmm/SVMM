@@ -1831,3 +1831,13 @@ The nav is Overview (`/`), Clusters, Hosts, VMs. "Infrastructure" (`/server`, th
 ### 21.13 Deleting a VM and editing its XML
 
 `delete_vm` (`vm_uuid`, `remove_storage`) goes through the scheduler to the agent that owns the VM. The agent destroys the VM if it runs, undefines it with NVRAM, snapshot metadata and managed save, and with `remove_storage` deletes the file disks only this VM uses, through the libvirt storage API (`LookupStorageVolByPath`): never a CD-ROM, a read-only or shareable image, a block device, or an image another VM of the host uses. The result data lists `removed` and `kept` paths; the agent then reports the VM as `CHANGE_REMOVED`. Editing the XML of a VM is `define_vm` pinned to the VM's agent: libvirt updates the persistent definition of the same name and UUID, and it applies at the next start. For that the agent reports the persistent XML (`VIR_DOMAIN_XML_INACTIVE`) of each VM; the live XML is read only for consoles.
+
+### 21.14 Volumes and CD-ROM media
+
+Volumes of a storage pool are not part of the topology: they are fetched on demand. The host page's "Volumes" button sends `list_volumes` (`pool`) to the host's agent; the agent answers with a `pool_volumes` event (`pool`, `volumes`, `truncated`; at most 500 volumes, sorted by name). `Svmm.Agents.PoolVolumes` (ETS, owned by `RuntimeTables`) keeps the last answer per agent and pool with its time, so the page shows it with its age and a refresh button. `delete_volume` (`pool`, `name`) removes one; the agent refuses a volume a defined VM uses, and the UI disables the button with the names of those VMs.
+
+`change_media` (`vm_uuid`, `target`, `path`) inserts an image in a CD-ROM drive of a VM, or ejects it when `path` is empty. The agent updates the saved definition and, when the VM runs, the live one too (`UpdateDeviceFlags` with CONFIG|LIVE). The VM page offers the drives of the VM, with ISO images of the pools already listed as suggestions; a typed path must be absolute. Creating volumes is not done yet.
+
+### 21.15 VNC console toolbar
+
+Both VNC consoles (inline and pop-out window) share `assets/js/vnc_console.js` and the `ConsoleToolbar` component. The toolbar has: Ctrl+Alt+Del, a "Send key…" list (Alt+Tab, Alt+F4, Ctrl+Esc, Super, Print Screen, Ctrl+Alt+F1/F2/F3/F7, Ctrl+Alt+Backspace), full screen (requests the browser's keyboard lock in Chromium so Esc and Alt+Tab reach the guest), size (fit the window, real size with scrollbars, or ask the guest to resize to the window, which needs guest support) and picture quality (low/medium/high). Size and quality are remembered in the browser (`localStorage`). The serial console has no toolbar. Not yet: clipboard sync, VNC resolution presets.

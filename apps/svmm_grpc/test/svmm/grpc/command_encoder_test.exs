@@ -15,6 +15,17 @@ defmodule Svmm.Grpc.CommandEncoderTest do
     assert {:ok, %{echo: "hi"}} = Events.parse_ping(ev)
   end
 
+  test "list_volumes, delete_volume and change_media" do
+    assert {:ok, ev} = encode(:list_volumes, %{pool: "p"})
+    assert {:ok, %{pool: "p"}} = Events.parse_list_volumes(ev)
+
+    assert {:ok, ev} = encode(:delete_volume, %{pool: "p", name: "a"})
+    assert {:ok, %{pool: "p", name: "a"}} = Events.parse_delete_volume(ev)
+
+    assert {:ok, ev} = encode(:change_media, %{vm_uuid: "u", target: "sda", path: ""})
+    assert {:ok, %{vm_uuid: "u", target: "sda", path: ""}} = Events.parse_change_media(ev)
+  end
+
   test "delete_vm" do
     assert {:ok, ev} = encode(:delete_vm, %{vm_uuid: "u", remove_storage: true})
     assert {:ok, %{vm_uuid: "u", remove_storage: true}} = Events.parse_delete_vm(ev)

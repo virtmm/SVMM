@@ -172,6 +172,34 @@ defmodule SvmmWeb.VmLive.Show do
     )
   end
 
+  # The eject button sends the drive and an empty path; the insert form sends them under "media".
+  defp media_params(%{"media" => %{"target" => target, "path" => path}}),
+    do: {target, String.trim(path)}
+
+  defp media_params(%{"target" => target, "path" => path}), do: {target, path}
+  defp media_params(_), do: {"", ""}
+
+  defp cdroms(%{disks: disks}), do: Enum.filter(disks, &(&1.device == "cdrom"))
+
+  defp media_id(target), do: String.replace(target, ~r/[^A-Za-z0-9_-]/, "_")
+
+  # ISO images of the pools whose volumes the host page has listed, for the insert box.
+  defp iso_images(vm) do
+    case Inventory.get_host(vm.host_uuid || "") do
+      %{connections: connections} ->
+        for %{agent_id: agent_id, resources: %{pools: pools}} <- connections,
+            agent_id == vm.agent_id,
+            pool <- pools,
+            %{volumes: volumes} <- [Svmm.Agents.PoolVolumes.get(agent_id, pool.name)],
+            vol <- volumes,
+            vol.format == "iso" or String.ends_with?(String.downcase(vol.name), ".iso"),
+            do: vol.path
+
+      _ ->
+        []
+    end
+  end
+
   defp running?(vm), do: vm.alive? and vm.effective_state in [:running, :blocked, :paused]
 
   # The agent refused to open the console (VM off, no VNC, ...): close the panel and say why.
@@ -216,6 +244,33 @@ defmodule SvmmWeb.VmLive.Show do
   # The hook reports that the noVNC connection ended (by either side).
   def handle_event("console_ended", _params, socket),
     do: {:noreply, assign(socket, console_session: nil, console_command: nil)}
+
+  def handle_event("change_media", params, socket) do
+    %{agent_id: agent_id, uuid: uuid, vm: vm, devices: devices} = socket.assigns
+    {target, path} = media_params(params)
+
+    with true <- vm.alive? and not socket.assigns.removed?,
+         true <- devices != :error and Enum.any?(cdroms(devices), &(&1.target == target)),
+         {:ok, _} <-
+           SvmmScheduler.submit(:change_media, %{
+             agent_id: agent_id,
+             vm_uuid: uuid,
+             target: target,
+             path: path
+           }) do
+      {:noreply, socket}
+    else
+      {:error, :invalid_params} ->
+        {:noreply,
+         put_flash(socket, :error, "The image needs an absolute path, like /isos/a.iso.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, send_error("CD-ROM", reason))}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "That CD-ROM drive is not available.")}
+    end
+  end
 
   def handle_event("ask_delete", _params, socket) do
     if socket.assigns.vm.alive? and not socket.assigns.removed? do
@@ -444,6 +499,7 @@ defmodule SvmmWeb.VmLive.Show do
         |> assign(:removed?, false)
         |> assign(:devices, devices(vm.xml))
         |> assign(:vnc_exposed, Svmm.VmDevices.vnc_exposed(vm.xml))
+        |> assign(:iso_images, iso_images(vm))
         |> assign(:page_title, vm.name)
     end
   end
@@ -692,45 +748,19 @@ defmodule SvmmWeb.VmLive.Show do
           data-session={@console_session}
           class="overflow-hidden rounded-xl border border-base-300 bg-black"
         >
+          <SvmmWeb.VmLive.ConsoleToolbar.console_toolbar :if={@console_kind == :vnc} />
           <div data-screen class="h-[32rem] w-full"></div>
         </div>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".Console">
-          import RFB from "@/vendor/novnc/lib/rfb.js"
+          import {connect, disconnect} from "@/js/vnc_console.js"
 
           export default {
             mounted() {
-              const proto = window.location.protocol === "https:" ? "wss" : "ws"
-              const session = encodeURIComponent(this.el.dataset.session)
-              // Same CSRF token as LiveView: the socket only sees the login session with it.
-              const csrf = encodeURIComponent(
-                document.querySelector("meta[name='csrf-token']").getAttribute("content")
-              )
-              const url = `${proto}://${window.location.host}/console/websocket?session=${session}&_csrf_token=${csrf}`
-
-              this.rfb = new RFB(this.el.querySelector("[data-screen]"), url, {wsProtocols: ["binary"]})
-              this.rfb.scaleViewport = true
-              this.rfb.resizeSession = false
-
-              // A VNC password set in libvirt is asked for here and never stored.
-              this.rfb.addEventListener("credentialsrequired", () => {
-                const password = window.prompt("VNC password")
-                if (password === null) {
-                  this.rfb.disconnect()
-                } else {
-                  this.rfb.sendCredentials({password})
-                }
-              })
-              this.rfb.addEventListener("disconnect", () => {
-                this.rfb = null
-                this.pushEvent("console_ended", {})
-              })
+              this.rfb = connect(this.el, this)
+              this.rfb.focus()
             },
             destroyed() {
-              if (this.rfb) {
-                const rfb = this.rfb
-                this.rfb = null
-                rfb.disconnect()
-              }
+              disconnect(this)
             }
           }
         </script>
@@ -789,6 +819,68 @@ defmodule SvmmWeb.VmLive.Show do
           The VM's XML could not be read, so its devices are not listed.
         </p>
         <.disks_table :if={@devices != :error} id="vm-disks" disks={@devices.disks} />
+
+        <div :if={@devices != :error and cdroms(@devices) != []} id="vm-cdroms" class="mt-4">
+          <h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+            CD-ROM
+          </h3>
+          <div
+            :for={drive <- cdroms(@devices)}
+            id={"cdrom-#{media_id(drive.target)}"}
+            class="mb-2 rounded-lg border border-base-300 px-4 py-2 text-sm"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <span class="font-mono text-xs">{drive.target}</span>
+                <span :if={drive.source != ""} class="ml-2 font-mono text-xs">{drive.source}</span>
+                <span :if={drive.source == ""} class="ml-2 text-base-content/60">empty</span>
+              </span>
+              <button
+                :if={drive.source != "" and @vm.alive?}
+                type="button"
+                id={"cdrom-#{media_id(drive.target)}-eject"}
+                phx-click="change_media"
+                phx-value-target={drive.target}
+                phx-value-path=""
+                class="rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+              >
+                Eject
+              </button>
+            </div>
+            <.form
+              :if={@vm.alive?}
+              for={to_form(%{"target" => drive.target, "path" => ""}, as: :media)}
+              id={"cdrom-#{media_id(drive.target)}-form"}
+              phx-submit="change_media"
+              class="mt-2 flex flex-wrap items-center gap-2"
+            >
+              <input type="hidden" name="media[target]" value={drive.target} />
+              <input
+                type="text"
+                name="media[path]"
+                id={"cdrom-#{media_id(drive.target)}-path"}
+                list="cdrom-images"
+                placeholder="/var/lib/libvirt/images/install.iso"
+                autocomplete="off"
+                class="min-w-64 flex-1 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono text-xs"
+              />
+              <button
+                type="submit"
+                id={"cdrom-#{media_id(drive.target)}-insert"}
+                class="rounded-md border border-primary/40 px-2 py-1 text-xs text-primary hover:bg-primary/10"
+              >
+                Insert
+              </button>
+            </.form>
+          </div>
+          <datalist id="cdrom-images">
+            <option :for={path <- @iso_images} value={path} />
+          </datalist>
+          <p class="text-xs text-base-content/60">
+            Applies to the running VM and to its saved definition. Images listed come from the
+            storage pools you opened on the host page.
+          </p>
+        </div>
 
         <h2
           :if={@devices != :error}

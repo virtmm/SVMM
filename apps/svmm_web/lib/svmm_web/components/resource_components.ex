@@ -192,6 +192,9 @@ defmodule SvmmWeb.ResourceComponents do
     """
   end
 
+  # A name made safe for a DOM id and a CSS selector (volume names have dots).
+  defp dom_name(name), do: String.replace(name, ~r/[^A-Za-z0-9_-]/, "_")
+
   defp users(users, name), do: Map.get(users, name, %{total: 0, running: 0, vms: []})
 
   defp stop_warning(%{running: 0}, _name), do: nil
@@ -258,6 +261,14 @@ defmodule SvmmWeb.ResourceComponents do
   attr :pools, :list, required: true
   # Pool name => the VMs with a disk in it.
   attr :users, :map, default: %{}
+  # With `agent_id` set, a pool's details can list its volumes (asked of the agent) and delete
+  # them; the events are "volumes" and "delete_volume".
+  attr :agent_id, :string, default: nil
+  # Pool name => the last report of its volumes (`Svmm.Agents.PoolVolumes`).
+  attr :volumes, :map, default: %{}
+  # Volume path => the VMs that have it as a disk.
+  attr :volume_users, :map, default: %{}
+  attr :now, :any, default: nil
 
   def pools_table(assigns) do
     ~H"""
@@ -347,6 +358,100 @@ defmodule SvmmWeb.ResourceComponents do
                   </dd>
                 </div>
               </dl>
+              <div :if={@agent_id} id={"#{@id}-#{pool.name}-volumes"} class="mt-3 text-xs">
+                <div class="flex items-center gap-3">
+                  <span class="font-semibold uppercase tracking-wide text-base-content/60">Volumes</span>
+                  <button
+                    :if={pool.active}
+                    type="button"
+                    id={"#{@id}-#{pool.name}-volumes-load"}
+                    phx-click="volumes"
+                    phx-value-agent={@agent_id}
+                    phx-value-pool={pool.name}
+                    class="rounded-md border border-base-300 px-2 py-0.5 hover:bg-base-200"
+                  >
+                    {if Map.get(@volumes, pool.name), do: "Refresh", else: "Show volumes"}
+                  </button>
+                  <span :if={!pool.active} class="text-base-content/60">The pool is not active.</span>
+                  <span
+                    :if={Map.get(@volumes, pool.name)}
+                    id={"#{@id}-#{pool.name}-volumes-age"}
+                    class="text-base-content/60"
+                  >
+                    as of {Format.ago(Map.get(@volumes, pool.name).reported_at, @now)}
+                  </span>
+                </div>
+                <% report = Map.get(@volumes, pool.name) %>
+                <p
+                  :if={report && report.volumes == []}
+                  id={"#{@id}-#{pool.name}-volumes-empty"}
+                  class="mt-1 text-base-content/60"
+                >
+                  No volumes in this pool.
+                </p>
+                <p
+                  :if={report && report.truncated}
+                  id={"#{@id}-#{pool.name}-volumes-truncated"}
+                  class="mt-1 text-warning"
+                >
+                  The pool has more volumes than are listed.
+                </p>
+                <table
+                  :if={report && report.volumes != []}
+                  id={"#{@id}-#{pool.name}-volumes-table"}
+                  class="mt-2 w-full"
+                >
+                  <thead class="text-left uppercase text-base-content/60">
+                    <tr>
+                      <th class="py-1 pr-3">Name</th>
+                      <th class="py-1 pr-3">Format</th>
+                      <th class="py-1 pr-3">Used / defined</th>
+                      <th class="py-1 pr-3">Used by</th>
+                      <th class="py-1 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-base-300">
+                    <tr
+                      :for={vol <- report.volumes}
+                      id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}"}
+                    >
+                      <td class="py-1 pr-3 font-mono" title={vol.path}>{vol.name}</td>
+                      <td class="py-1 pr-3">{blank(vol.format)}</td>
+                      <td class="py-1 pr-3 tabular-nums">
+                        {Format.bytes(vol.allocation_bytes)} / {Format.bytes(vol.capacity_bytes)}
+                      </td>
+                      <td class="py-1 pr-3">
+                        <span :if={Map.get(@volume_users, vol.path, []) == []}>-</span>
+                        <span :for={vm <- Map.get(@volume_users, vol.path, [])}>
+                          <.link
+                            navigate={"/vms/#{vm.agent_id}/#{vm.uuid}"}
+                            class="hover:underline"
+                          >{vm.name}</.link>{" "}
+                        </span>
+                      </td>
+                      <td class="py-1 text-right">
+                        <button
+                          type="button"
+                          id={"#{@id}-#{pool.name}-vol-#{dom_name(vol.name)}-delete"}
+                          phx-click="delete_volume"
+                          phx-value-agent={@agent_id}
+                          phx-value-pool={pool.name}
+                          phx-value-name={vol.name}
+                          disabled={Map.get(@volume_users, vol.path, []) != []}
+                          title={
+                            if Map.get(@volume_users, vol.path, []) != [],
+                              do: "A VM uses this volume."
+                          }
+                          data-confirm={"Delete the volume #{vol.name}? This cannot be undone."}
+                          class="rounded-md border border-error/40 px-2 py-0.5 text-error hover:bg-error/10 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </td>
           </tr>
         </tbody>

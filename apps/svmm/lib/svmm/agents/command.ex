@@ -11,6 +11,10 @@ defmodule Svmm.Agents.Command do
       wins over `remove_storage`); destroys the VM
       and removes its definition, and the disk images only it uses when asked. The result data
       has `removed` and `kept` (comma separated paths).
+    * `:list_volumes` - `pool` (required); the agent reports the pool's volumes (`Svmm.Agents.PoolVolumes`)
+    * `:delete_volume` - `pool` and `name` (required); the agent refuses a volume a VM uses
+    * `:change_media` - `vm_uuid` and `target` (the CD-ROM drive, required), `path` (an absolute image
+      path, or `""` to eject)
     * `:reboot_vm` - `vm_uuid` (required); graceful reboot of a running VM
     * `:pause_vm` - `vm_uuid` (required); suspends a running VM in memory
     * `:resume_vm` - `vm_uuid` (required); resumes a paused VM
@@ -42,6 +46,9 @@ defmodule Svmm.Agents.Command do
           | :start_vm
           | :stop_vm
           | :delete_vm
+          | :list_volumes
+          | :delete_volume
+          | :change_media
           | :reboot_vm
           | :pause_vm
           | :resume_vm
@@ -62,6 +69,9 @@ defmodule Svmm.Agents.Command do
     :start_vm,
     :stop_vm,
     :delete_vm,
+    :list_volumes,
+    :delete_volume,
+    :change_media,
     :reboot_vm,
     :pause_vm,
     :resume_vm,
@@ -162,6 +172,29 @@ defmodule Svmm.Agents.Command do
     end
   end
 
+  defp normalize(:list_volumes, params) do
+    with {:ok, pool} <- text_param(params, :pool), do: {:ok, %{pool: pool}}
+  end
+
+  defp normalize(:delete_volume, params) do
+    with {:ok, pool} <- text_param(params, :pool),
+         {:ok, name} <- text_param(params, :name) do
+      {:ok, %{pool: pool, name: name}}
+    end
+  end
+
+  defp normalize(:change_media, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         {:ok, target} <- text_param(params, :target),
+         path when is_binary(path) <- Map.get(params, :path, ""),
+         true <- path == "" or path?(path) do
+      {:ok, %{vm_uuid: uuid, target: target, path: path}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_params}
+    end
+  end
+
   defp normalize(:create_network, params) do
     with {:ok, name} <- network_name(params),
          mode when mode in @network_modes <- Map.get(params, :mode),
@@ -204,14 +237,27 @@ defmodule Svmm.Agents.Command do
   end
 
   # Absolute image paths, a bounded number of them, with nothing odd in them.
-  defp paths?(paths) when is_list(paths) and length(paths) <= 64 do
-    Enum.all?(paths, fn path ->
-      is_binary(path) and byte_size(path) in 2..4096 and String.starts_with?(path, "/") and
-        not String.contains?(path, [<<0>>, "\n"])
-    end)
-  end
+  defp paths?(paths) when is_list(paths) and length(paths) <= 64, do: Enum.all?(paths, &path?/1)
 
   defp paths?(_other), do: false
+
+  defp path?(path) do
+    is_binary(path) and byte_size(path) in 2..4096 and String.starts_with?(path, "/") and
+      not String.contains?(path, [<<0>>, "\n"])
+  end
+
+  # A pool, volume or drive name: short, with no path separator or control characters.
+  defp text_param(params, key) do
+    case Map.get(params, key) do
+      value when is_binary(value) and byte_size(value) in 1..255 ->
+        if String.contains?(value, ["/", <<0>>, "\n"]),
+          do: {:error, :invalid_params},
+          else: {:ok, value}
+
+      _ ->
+        {:error, :invalid_params}
+    end
+  end
 
   defp vm_uuid(params) do
     case Map.get(params, :vm_uuid) do

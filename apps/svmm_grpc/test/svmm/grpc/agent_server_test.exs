@@ -213,6 +213,28 @@ defmodule Svmm.Grpc.AgentServerTest do
     GRPC.Stub.end_stream(stream)
   end
 
+  test "pool volumes reach the store", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    stream = Stub.connect(channel)
+    Phoenix.PubSub.subscribe(Svmm.PubSub, "agents")
+
+    report = %Svmm.Agent.V1.PoolVolumes{
+      pool: "images",
+      volumes: [
+        %Svmm.Agent.V1.PoolVolumes.Volume{name: "a.qcow2", path: "/i/a.qcow2", capacity_bytes: 9}
+      ]
+    }
+
+    GRPC.Stub.send_request(stream, Events.new_pool_volumes("svmm-agent/#{id}", report))
+
+    assert_receive %Event{kind: :pool_volumes, agent_id: ^id}, 5_000
+
+    assert %{volumes: [%{name: "a.qcow2", capacity_bytes: 9}]} =
+             Svmm.Agents.PoolVolumes.get(id, "images")
+
+    GRPC.Stub.end_stream(stream)
+  end
+
   test "a payload that cannot be decoded is dropped", %{channel: channel} do
     id = "agent-#{System.unique_integer([:positive])}"
     stream = Stub.connect(channel)

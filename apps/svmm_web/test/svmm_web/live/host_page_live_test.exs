@@ -157,6 +157,81 @@ defmodule SvmmWeb.HostPageLiveTest do
     assert_receive {:sent, ^agent, %{action: :start_vm}}
   end
 
+  describe "volumes" do
+    alias Svmm.Agents.PoolVolumes
+
+    defp report_volumes(agent) do
+      PoolVolumes.put(agent, %{
+        pool: "images",
+        truncated: false,
+        volumes: [
+          %{
+            name: "vm-one.qcow2",
+            path: "/var/lib/libvirt/images/vm-one.qcow2",
+            format: "qcow2",
+            capacity_bytes: 40_000_000_000,
+            allocation_bytes: 2_390_000_000
+          },
+          %{
+            name: "orphan.qcow2",
+            path: "/var/lib/libvirt/images/orphan.qcow2",
+            format: "qcow2",
+            capacity_bytes: 1_000,
+            allocation_bytes: 10
+          }
+        ]
+      })
+    end
+
+    test "nothing is listed until the agent is asked", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      pool = "#pools-#{ctx.agent}-images"
+
+      assert has_element?(view, "#{pool}-volumes-load", "Show volumes")
+      refute has_element?(view, "#{pool}-volumes-table")
+
+      view |> element("#{pool}-volumes-load") |> render_click()
+      agent = ctx.agent
+      assert_receive {:sent, ^agent, %{action: :list_volumes, params: %{pool: "images"}}}
+    end
+
+    test "the report shows size, who uses a volume and a refresh", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      report_volumes(ctx.agent)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      pool = "#pools-#{ctx.agent}-images"
+
+      assert has_element?(view, "#{pool}-volumes-load", "Refresh")
+      assert has_element?(view, "#{pool}-volumes-age")
+      assert has_element?(view, "#{pool}-vol-vm-one_qcow2", "vm-one")
+      assert has_element?(view, "#{pool}-vol-vm-one_qcow2", "2.")
+      assert has_element?(view, "#{pool}-vol-vm-one_qcow2-delete[disabled]")
+      refute has_element?(view, "#{pool}-vol-orphan_qcow2-delete[disabled]")
+    end
+
+    test "deleting an unused volume sends the command", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      report_volumes(ctx.agent)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+      view |> element("#pools-#{ctx.agent}-images-vol-orphan_qcow2-delete") |> render_click()
+      agent = ctx.agent
+
+      assert_receive {:sent, ^agent,
+                      %{action: :delete_volume, params: %{pool: "images", name: "orphan.qcow2"}}}
+    end
+
+    test "a pool the page does not show is refused", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+      render_click(view, "volumes", %{"agent" => ctx.agent, "pool" => "nope"})
+      assert render(view) =~ "not available"
+      refute_received {:sent, _, _}
+    end
+  end
+
   test "the hosts list expands to the connections of a host", %{conn: conn} = ctx do
     setup_host(ctx, :running)
     {:ok, view, _} = live(conn, ~p"/hosts")

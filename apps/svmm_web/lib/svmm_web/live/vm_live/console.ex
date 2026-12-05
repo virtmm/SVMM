@@ -127,49 +127,22 @@ defmodule SvmmWeb.VmLive.Console do
         phx-hook=".Console"
         phx-update="ignore"
         data-session={@session}
-        class="min-h-0 flex-1 overflow-hidden"
+        class="flex min-h-0 flex-1 flex-col overflow-hidden bg-black"
       >
-        <div data-screen class="h-full w-full"></div>
+        <SvmmWeb.VmLive.ConsoleToolbar.console_toolbar />
+        <div data-screen class="min-h-0 w-full flex-1"></div>
       </div>
 
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Console">
-        import RFB from "@/vendor/novnc/lib/rfb.js"
+        import {connect, disconnect} from "@/js/vnc_console.js"
 
         export default {
           mounted() {
-            const proto = window.location.protocol === "https:" ? "wss" : "ws"
-            const session = encodeURIComponent(this.el.dataset.session)
-            // Same CSRF token as LiveView: the socket only sees the login session with it.
-            const csrf = encodeURIComponent(
-              document.querySelector("meta[name='csrf-token']").getAttribute("content")
-            )
-            const url = `${proto}://${window.location.host}/console/websocket?session=${session}&_csrf_token=${csrf}`
-
-            this.rfb = new RFB(this.el.querySelector("[data-screen]"), url, {wsProtocols: ["binary"]})
-            // The picture scales to the window; the guest keeps its own resolution.
-            this.rfb.scaleViewport = true
-            this.rfb.resizeSession = false
+            this.rfb = connect(this.el, this)
             this.rfb.focus()
-
-            this.rfb.addEventListener("credentialsrequired", () => {
-              const password = window.prompt("VNC password")
-              if (password === null) {
-                this.rfb.disconnect()
-              } else {
-                this.rfb.sendCredentials({password})
-              }
-            })
-            this.rfb.addEventListener("disconnect", () => {
-              this.rfb = null
-              this.pushEvent("console_ended", {})
-            })
           },
           destroyed() {
-            if (this.rfb) {
-              const rfb = this.rfb
-              this.rfb = null
-              rfb.disconnect()
-            }
+            disconnect(this)
           }
         }
       </script>

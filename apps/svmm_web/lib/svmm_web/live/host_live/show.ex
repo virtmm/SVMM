@@ -32,6 +32,7 @@ defmodule SvmmWeb.HostLive.Show do
     "start" => "true"
   }
   @network_actions [:create_network, :network_action]
+  @volume_actions [:list_volumes, :delete_volume]
   @vm_actions %{
     "start" => {:start_vm, %{}, "Start"},
     "stop" => {:stop_vm, %{force: false}, "Shut down"}
@@ -65,6 +66,18 @@ defmodule SvmmWeb.HostLive.Show do
       {:noreply, network_flash(socket, record)}
     else
       {:noreply, socket}
+    end
+  end
+
+  # What the agent answered to a volume command: silence for a listing that worked (the volumes
+  # arrive as a report), a message otherwise.
+  def handle_info({:command_updated, %{action: action, status: status} = record}, socket)
+      when action in @volume_actions and status != :pending do
+    cond do
+      not own_connection?(socket, record.agent_id) -> {:noreply, socket}
+      status != :ok -> {:noreply, put_flash(socket, :error, "Volumes: " <> failure_text(record))}
+      action == :delete_volume -> {:noreply, put_flash(socket, :info, "Volume deleted.")}
+      true -> {:noreply, socket}
     end
   end
 
@@ -104,6 +117,22 @@ defmodule SvmmWeb.HostLive.Show do
       submit_network(socket, :network_action, %{agent_id: agent, name: name, op: op})
     else
       _ -> {:noreply, put_flash(socket, :error, "That network action is not available.")}
+    end
+  end
+
+  def handle_event("volumes", %{"agent" => agent, "pool" => pool}, socket) do
+    if pool_known?(socket, agent, pool) do
+      submit_volume(socket, :list_volumes, %{agent_id: agent, pool: pool})
+    else
+      {:noreply, put_flash(socket, :error, "That storage pool is not available.")}
+    end
+  end
+
+  def handle_event("delete_volume", %{"agent" => agent, "pool" => pool, "name" => name}, socket) do
+    if pool_known?(socket, agent, pool) do
+      submit_volume(socket, :delete_volume, %{agent_id: agent, pool: pool, name: name})
+    else
+      {:noreply, put_flash(socket, :error, "That storage pool is not available.")}
     end
   end
 
@@ -147,6 +176,54 @@ defmodule SvmmWeb.HostLive.Show do
     else
       _ -> {:noreply, put_flash(socket, :error, "That action is not available right now.")}
     end
+  end
+
+  defp submit_volume(socket, action, params) do
+    case SvmmScheduler.submit(action, params) do
+      {:ok, _} ->
+        {:noreply, socket}
+
+      {:error, :invalid_params} ->
+        {:noreply, put_flash(socket, :error, "The request is not valid.")}
+
+      {:error, reason} when reason in [:not_connected, :no_transport] ->
+        {:noreply, put_flash(socket, :error, "The agent of this connection is not connected.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "The request was not sent (#{inspect(reason)}).")}
+    end
+  end
+
+  # A pool this page showed, on a connection that is up with libvirt working.
+  defp pool_known?(socket, agent_id, pool) do
+    case Enum.find(socket.assigns.host.connections, &(&1.agent_id == agent_id)) do
+      %{alive?: true, libvirt_status: :ok, resources: %{pools: pools}} ->
+        Enum.any?(pools, &(&1.name == pool))
+
+      _ ->
+        false
+    end
+  end
+
+  # Pool name => the last report of its volumes, for the pools that have one.
+  defp volume_reports(conn) do
+    for pool <- conn.resources.pools,
+        report = Svmm.Agents.PoolVolumes.get(conn.agent_id, pool.name),
+        into: %{},
+        do: {pool.name, report}
+  end
+
+  # Volume path => the VMs of this connection that have it as a disk.
+  defp volume_users(vms, conn) do
+    vms
+    |> Enum.filter(&(&1.agent_id == conn.agent_id))
+    |> Enum.flat_map(fn vm ->
+      case VmDevices.parse(vm.xml) do
+        {:ok, %{disks: disks}} -> for d <- disks, d.source != "", do: {d.source, vm}
+        _ -> []
+      end
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   defp submit_network(socket, action, params) do
@@ -653,6 +730,10 @@ defmodule SvmmWeb.HostLive.Show do
               id={"pools-#{conn.agent_id}"}
               pools={conn.resources.pools}
               users={pool_users(@vms, conn)}
+              agent_id={if conn.alive? and conn.libvirt_status == :ok, do: conn.agent_id}
+              volumes={volume_reports(conn)}
+              volume_users={volume_users(@vms, conn)}
+              now={@now}
             />
           </div>
         </details>

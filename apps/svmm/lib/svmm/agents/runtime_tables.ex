@@ -2,7 +2,8 @@ defmodule Svmm.Agents.RuntimeTables do
   @moduledoc """
   Owns the in-memory tables of the runtime layer that have no process of their own:
   `Svmm.Agents.VmStates` (power state), `Svmm.Agents.VmUsage` (CPU and memory use) and
-  `Svmm.Agents.HostResources` (virtual networks and storage pools).
+  `Svmm.Agents.HostResources` (virtual networks and storage pools) and `Svmm.Agents.PoolVolumes`
+  (the volumes of a pool, when asked for).
 
   Those modules are plain functions over public ETS tables, so reads never go through
   a process. A table dies with its owner, which is why one small process owns all of
@@ -10,7 +11,12 @@ defmodule Svmm.Agents.RuntimeTables do
   """
   use GenServer
 
-  @tables [Svmm.Agents.VmStates, Svmm.Agents.VmUsage, Svmm.Agents.HostResources]
+  @tables [
+    Svmm.Agents.VmStates,
+    Svmm.Agents.VmUsage,
+    Svmm.Agents.HostResources,
+    Svmm.Agents.PoolVolumes
+  ]
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)

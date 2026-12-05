@@ -61,9 +61,9 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
 - [ ] VM NICs: add, edit, remove, plug/unplug, user-mode port forwards *(spec: `network.md` §3, §4)*
 - [ ] Storage pools: list, create, activate, deactivate, delete, refresh *(spec: `storage.md` §2)*
-- [ ] Volumes: list, create, delete, usage across VMs *(spec: `storage.md` §3)*
+- [~] Volumes: list and delete done (on demand, cached with age, in-use protection); create and usage graph not yet *(spec: `storage.md` §3)*
 - [ ] VM disks: add (new, existing, path), edit, detach with optional image delete *(spec: `storage.md` §4)*
-- [ ] CD-ROM insert and eject *(spec: `storage.md` §4.5)*
+- [x] CD-ROM insert and eject (`change_media`, VM page; not tried against a real libvirt) *(spec: `storage.md` §4.5)*
 - [ ] Host device passthrough add/remove *(spec: `vm.md` §9.5)*
 - [ ] Shared directories (virtiofs) *(spec: `vm.md` §9.6)*
 
@@ -162,7 +162,8 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 
 ## UI follow-ups (design only)
 
-- [ ] Volumes of a pool on demand: command plus a dedicated reply message, short server-side cache, stale value shown with its age, timeout, refresh button, limit/paging
+- [x] Volumes of a pool on demand: command plus a dedicated reply message, short server-side cache, stale value shown with its age, timeout, refresh button, limit/paging
 - [ ] Network detail from the agent: DHCP range, static host entries, IPv6 (additive proto fields)
 - [ ] Cluster-level networks and storage, derived from the hosts (not before clusters can be compared)
 - [ ] Header status indicator for hosts that need attention
+- [x] VNC console toolbar: full screen, scaling, quality, special keys (Ctrl+Alt+Del and others); clipboard sync still open
