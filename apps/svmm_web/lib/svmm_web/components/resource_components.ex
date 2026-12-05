@@ -258,6 +258,96 @@ defmodule SvmmWeb.ResourceComponents do
   end
 
   attr :id, :string, required: true
+  attr :agent_id, :string, required: true
+  attr :pool, :string, required: true
+  attr :op, :string, required: true
+  attr :volumes, :boolean, default: false
+  attr :confirm, :string, default: nil
+  attr :danger, :boolean, default: false
+  slot :inner_block, required: true
+
+  defp pool_button(assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      phx-click="pool"
+      phx-value-agent={@agent_id}
+      phx-value-name={@pool}
+      phx-value-op={@op}
+      phx-value-volumes={to_string(@volumes)}
+      data-confirm={@confirm}
+      class={[
+        "rounded-md border px-2 py-0.5 text-xs transition-colors",
+        if(@danger,
+          do: "border-error/40 text-error hover:bg-error/10",
+          else: "border-base-300 hover:bg-base-200"
+        )
+      ]}
+    >
+      {render_slot(@inner_block)}
+    </button>
+    """
+  end
+
+  defp pool_stop_warning([], _name), do: nil
+
+  defp pool_stop_warning(vms, name),
+    do:
+      "#{length(vms)} VM(s) have a disk in the pool #{name}. Stopping it makes them fail to start. Stop it?"
+
+  attr :id, :string, required: true
+  attr :agent_id, :string, required: true
+  attr :form, :any, required: true, doc: "a `to_form/2` of the pool params, named `pool`"
+
+  @doc "The form that defines a storage pool (directory or NFS); it sends a \"create_pool\" event."
+  def pool_form(assigns) do
+    ~H"""
+    <details id={@id} class="mt-3 rounded-xl border border-base-300 p-3">
+      <summary class="cursor-pointer text-sm font-medium">Create a storage pool</summary>
+      <.form
+        for={@form}
+        id={"#{@id}-form"}
+        phx-submit="create_pool"
+        class="mt-3 grid gap-x-4 sm:grid-cols-2"
+      >
+        <.input field={@form[:agent]} type="hidden" value={@agent_id} />
+        <.input field={@form[:name]} label="Name" autocomplete="off" required />
+        <.input
+          field={@form[:type]}
+          type="select"
+          label="Type"
+          options={[{"Directory on the host", "dir"}, {"NFS share", "netfs"}]}
+        />
+        <.input
+          field={@form[:target_path]}
+          label="Target path (where volumes live, or the mount point)"
+          placeholder="/var/lib/libvirt/images"
+          required
+        />
+        <.input
+          field={@form[:source_host]}
+          label="NFS server (NFS only)"
+          placeholder="nas.example.org"
+        />
+        <.input field={@form[:source_dir]} label="NFS export (NFS only)" placeholder="/export/vms" />
+        <div class="flex flex-wrap items-center gap-x-6 sm:col-span-2">
+          <.input field={@form[:autostart]} type="checkbox" label="Autostart" />
+          <.input field={@form[:start]} type="checkbox" label="Start now" />
+          <button
+            type="submit"
+            id={"#{@id}-submit"}
+            class="ml-auto rounded-md border border-primary bg-primary px-3 py-1 text-sm text-primary-content"
+          >
+            Create pool
+          </button>
+        </div>
+      </.form>
+    </details>
+    """
+  end
+
+  attr :id, :string, required: true
   attr :pools, :list, required: true
   # Pool name => the VMs with a disk in it.
   attr :users, :map, default: %{}
@@ -268,6 +358,9 @@ defmodule SvmmWeb.ResourceComponents do
   attr :volumes, :map, default: %{}
   # Volume path => the VMs that have it as a disk.
   attr :volume_users, :map, default: %{}
+  # With `manage` the details row has the pool buttons (events "pool"); the host page sets it for
+  # system connections only.
+  attr :manage, :boolean, default: false
   attr :now, :any, default: nil
 
   def pools_table(assigns) do
@@ -317,6 +410,80 @@ defmodule SvmmWeb.ResourceComponents do
             class="hidden bg-base-200/30"
           >
             <td colspan="7" class="px-4 py-3">
+              <div
+                :if={@manage and @agent_id}
+                id={"#{@id}-#{dom_name(pool.name)}-actions"}
+                class="mb-3 flex flex-wrap gap-2"
+              >
+                <.pool_button
+                  :if={!pool.active}
+                  id={"#{@id}-#{dom_name(pool.name)}-start"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="start"
+                >
+                  Start
+                </.pool_button>
+                <.pool_button
+                  :if={pool.active}
+                  id={"#{@id}-#{dom_name(pool.name)}-stop"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="stop"
+                  confirm={pool_stop_warning(Map.get(@users, pool.name, []), pool.name)}
+                >
+                  Stop
+                </.pool_button>
+                <.pool_button
+                  :if={pool.active}
+                  id={"#{@id}-#{dom_name(pool.name)}-refresh"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="refresh"
+                >
+                  Refresh
+                </.pool_button>
+                <.pool_button
+                  :if={!pool.autostart}
+                  id={"#{@id}-#{dom_name(pool.name)}-autostart-on"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="autostart_on"
+                >
+                  Autostart on
+                </.pool_button>
+                <.pool_button
+                  :if={pool.autostart}
+                  id={"#{@id}-#{dom_name(pool.name)}-autostart-off"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="autostart_off"
+                >
+                  Autostart off
+                </.pool_button>
+                <.pool_button
+                  id={"#{@id}-#{dom_name(pool.name)}-delete"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="delete"
+                  danger
+                  confirm={"Delete the pool #{pool.name}? Its volumes stay on disk."}
+                >
+                  Delete
+                </.pool_button>
+                <.pool_button
+                  :if={pool.active}
+                  id={"#{@id}-#{dom_name(pool.name)}-delete-volumes"}
+                  agent_id={@agent_id}
+                  pool={pool.name}
+                  op="delete"
+                  volumes
+                  danger
+                  confirm={"Delete the pool #{pool.name} AND every volume in it? This cannot be undone."}
+                >
+                  Delete with volumes
+                </.pool_button>
+              </div>
               <dl class="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
                 <div>
                   <dt class="inline text-base-content/60">UUID:</dt><dd class="inline font-mono">
@@ -495,6 +662,10 @@ defmodule SvmmWeb.ResourceComponents do
 
   attr :id, :string, required: true
   attr :interfaces, :list, required: true
+  # With `manage` each row has the NIC buttons (events "nic" and "nic_edit") and the table is
+  # followed by the add form (event "nic_add"). The VM page sets it for a VM whose host is up.
+  attr :manage, :boolean, default: false
+  attr :add_form, :any, default: nil, doc: "a `to_form/2` of the NIC params, named `nic`"
 
   def interfaces_table(assigns) do
     ~H"""
@@ -507,22 +678,196 @@ defmodule SvmmWeb.ResourceComponents do
             <th class="px-4 py-2">Connected to</th>
             <th class="px-4 py-2">Model</th>
             <th class="px-4 py-2">MAC</th>
+            <th class="px-4 py-2">Link</th>
             <th class="px-4 py-2">Host device</th>
+            <th :if={@manage} class="px-4 py-2"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody class="divide-y divide-base-300">
-          <tr :for={{nic, i} <- Enum.with_index(@interfaces)} id={"#{@id}-#{i}"}>
-            <td class="px-4 py-2">{nic.type}</td>
-            <td class="px-4 py-2">{blank(nic.source)}</td>
-            <td class="px-4 py-2">{blank(nic.model)}</td>
-            <td class="px-4 py-2 font-mono text-xs">{blank(nic.mac)}</td>
-            <td class="px-4 py-2 font-mono text-xs">{blank(nic.target)}</td>
-          </tr>
+          <%= for {nic, i} <- Enum.with_index(@interfaces) do %>
+            <tr id={"#{@id}-#{i}"}>
+              <td class="px-4 py-2">{nic.type}</td>
+              <td class="px-4 py-2">{blank(nic.source)}</td>
+              <td class="px-4 py-2">{blank(nic.model)}</td>
+              <td class="px-4 py-2 font-mono text-xs">{blank(nic.mac)}</td>
+              <td class="px-4 py-2">{if nic.link == "down", do: "unplugged", else: "plugged"}</td>
+              <td class="px-4 py-2 font-mono text-xs">{blank(nic.target)}</td>
+              <td :if={@manage} class="px-4 py-2">
+                <div class="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    id={"#{@id}-#{i}-link"}
+                    phx-click="nic"
+                    phx-value-op={if nic.link == "down", do: "plug", else: "unplug"}
+                    phx-value-mac={nic.mac}
+                    class="rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+                  >
+                    {if nic.link == "down", do: "Plug", else: "Unplug"}
+                  </button>
+                  <button
+                    type="button"
+                    id={"#{@id}-#{i}-edit-toggle"}
+                    phx-click={JS.toggle(to: "##{@id}-#{i}-edit", display: "table-row")}
+                    class="rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    id={"#{@id}-#{i}-remove"}
+                    phx-click="nic"
+                    phx-value-op="remove"
+                    phx-value-mac={nic.mac}
+                    data-confirm={"Remove the interface #{nic.mac}? The guest loses this network card."}
+                    class="rounded-md border border-error/40 px-2 py-0.5 text-xs text-error hover:bg-error/10"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </td>
+            </tr>
+            <tr :if={@manage} id={"#{@id}-#{i}-edit"} class="hidden bg-base-200/30">
+              <td colspan="7" class="px-4 py-3">
+                <.form
+                  for={
+                    to_form(
+                      %{
+                        "mac" => nic.mac,
+                        "type" => edit_type(nic),
+                        "source" => nic.source,
+                        "model" => nic.model,
+                        "new_mac" => ""
+                      },
+                      as: :nic
+                    )
+                  }
+                  id={"#{@id}-#{i}-edit-form"}
+                  phx-submit="nic_edit"
+                  class="flex flex-wrap items-end gap-3"
+                >
+                  <input type="hidden" name="nic[mac]" value={nic.mac} />
+                  <.nic_fields id={"#{@id}-#{i}-edit"} nic={nic} />
+                  <label class="text-xs">
+                    New MAC (VM shut off)
+                    <input
+                      type="text"
+                      name="nic[new_mac]"
+                      id={"#{@id}-#{i}-edit-new-mac"}
+                      autocomplete="off"
+                      placeholder="unchanged"
+                      class="mt-1 block w-44 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono text-xs"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    id={"#{@id}-#{i}-edit-submit"}
+                    class="rounded-md border border-primary bg-primary px-3 py-1 text-sm text-primary-content"
+                  >
+                    Save
+                  </button>
+                  <p class="basis-full text-xs text-base-content/60">
+                    Changes the saved definition; they apply the next time the VM starts.
+                  </p>
+                </.form>
+              </td>
+            </tr>
+          <% end %>
         </tbody>
       </table>
     </div>
+    <details
+      :if={@manage and @add_form}
+      id={"#{@id}-add"}
+      class="mt-3 rounded-xl border border-base-300 p-3"
+    >
+      <summary class="cursor-pointer text-sm font-medium">Add an interface</summary>
+      <.form
+        for={@add_form}
+        id={"#{@id}-add-form"}
+        phx-submit="nic_add"
+        class="mt-3 flex flex-wrap items-end gap-3"
+      >
+        <.nic_fields id={"#{@id}-add"} nic={%{type: "network", source: "", model: "virtio"}} />
+        <label class="text-xs">
+          MAC (empty: generated)
+          <input
+            type="text"
+            name="nic[mac]"
+            id={"#{@id}-add-mac"}
+            autocomplete="off"
+            class="mt-1 block w-44 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono text-xs"
+          />
+        </label>
+        <button
+          type="submit"
+          id={"#{@id}-add-submit"}
+          class="rounded-md border border-primary bg-primary px-3 py-1 text-sm text-primary-content"
+        >
+          Add interface
+        </button>
+        <p class="basis-full text-xs text-base-content/60">
+          Applies to the running VM and to its saved definition. A user-mode interface needs a
+          session connection.
+        </p>
+      </.form>
+    </details>
     """
   end
+
+  attr :id, :string, required: true
+  attr :nic, :map, required: true
+
+  defp nic_fields(assigns) do
+    ~H"""
+    <label class="text-xs">
+      Type
+      <select
+        name="nic[type]"
+        id={"#{@id}-type"}
+        class="mt-1 block rounded-md border border-base-300 bg-base-100 px-2 py-1 text-xs"
+      >
+        <option
+          :for={t <- ["network", "bridge", "user"]}
+          value={t}
+          selected={t == edit_type(@nic)}
+        >
+          {t}
+        </option>
+      </select>
+    </label>
+    <label class="text-xs">
+      Network or bridge
+      <input
+        type="text"
+        name="nic[source]"
+        id={"#{@id}-source"}
+        value={@nic.source}
+        autocomplete="off"
+        placeholder="default"
+        class="mt-1 block w-40 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono text-xs"
+      />
+    </label>
+    <label class="text-xs">
+      Model
+      <select
+        name="nic[model]"
+        id={"#{@id}-model"}
+        class="mt-1 block rounded-md border border-base-300 bg-base-100 px-2 py-1 text-xs"
+      >
+        <option
+          :for={m <- ["virtio", "e1000", "e1000e", "rtl8139"]}
+          value={m}
+          selected={m == ((@nic.model != "" && @nic.model) || "virtio")}
+        >
+          {m}
+        </option>
+      </select>
+    </label>
+    """
+  end
+
+  defp edit_type(%{type: type}) when type in ["network", "bridge", "user"], do: type
+  defp edit_type(_nic), do: "network"
 
   attr :active, :boolean, required: true
   attr :autostart, :boolean, default: false

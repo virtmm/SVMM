@@ -4,8 +4,11 @@ defmodule SvmmWeb.UserAuth do
 
   The session cookie (signed by Phoenix) holds the username. Every request and
   every LiveView mount re-reads the user through `Svmm.Auth`, so a deleted user
-  loses access immediately. Roles are not enforced yet: any authenticated user
-  can do everything.
+  loses access immediately.
+
+  The `:authorize` hook enforces the roles (see `SvmmWeb.Permissions`): it assigns the
+  `:principal`, refuses a page the role may not open, refuses an event the role may not send,
+  and records the changing events in the audit trail.
   """
   import Plug.Conn
   import Phoenix.Controller, only: [redirect: 2, put_flash: 3]
@@ -79,6 +82,60 @@ defmodule SvmmWeb.UserAuth do
       user ->
         {:cont, Phoenix.Component.assign(socket, :current_user, user)}
     end
+  end
+
+  # The `:authorize` hook: assigns `:principal`, sends a user to `/vms` when their role may not
+  # open the page, and checks (and audits) every event the page receives.
+  def on_mount(:authorize, _params, _session, socket) do
+    principal = Svmm.Auth.Policy.principal(socket.assigns.current_user)
+    view = socket.view
+
+    if SvmmWeb.Permissions.page_allowed?(principal, view) do
+      {:cont,
+       socket
+       |> Phoenix.Component.assign(:principal, principal)
+       |> Phoenix.LiveView.attach_hook(:authorize, :handle_event, &authorize_event/3)}
+    else
+      # The overview is the landing page: a viewer just goes on to the VMs.
+      socket =
+        if view == SvmmWeb.OverviewLive,
+          do: socket,
+          else: Phoenix.LiveView.put_flash(socket, :error, "You do not have access to that page.")
+
+      {:halt, Phoenix.LiveView.redirect(socket, to: "/vms")}
+    end
+  end
+
+  defp authorize_event(event, params, socket) do
+    %{principal: principal} = socket.assigns
+    view = socket.view
+
+    cond do
+      not SvmmWeb.Permissions.event_allowed?(principal, view, event) ->
+        audit_event(principal, view, event, params, :denied)
+
+        {:halt,
+         Phoenix.LiveView.put_flash(socket, :error, "Your role does not allow that action.")}
+
+      true ->
+        if SvmmWeb.Permissions.audited?(view, event),
+          do: audit_event(principal, view, event, params, :ok)
+
+        {:cont, socket}
+    end
+  end
+
+  defp audit_event(principal, view, event, params, outcome) do
+    detail = SvmmWeb.Permissions.safe_detail(params)
+
+    Svmm.Audit.record(%{
+      actor: principal.username,
+      via: :session,
+      action: SvmmWeb.Permissions.action(view, event),
+      target: detail["uuid"] || detail["name"] || detail["username"] || detail["pool"],
+      outcome: outcome,
+      detail: detail
+    })
   end
 
   defp user_from_session(username) when is_binary(username), do: Svmm.Auth.get_user(username)

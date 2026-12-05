@@ -29,3 +29,4 @@ config :logger, level: :info
 
 # The primary refuses to boot without SVMM_ADMIN_PASSWORD when no admin user exists.
 config :svmm, require_admin_password: true
+config :svmm, strict_config: true

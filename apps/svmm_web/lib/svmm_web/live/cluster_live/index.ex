@@ -52,7 +52,13 @@ defmodule SvmmWeb.ClusterLive.Index do
     end
   end
 
-  defp load(socket), do: assign(socket, :summaries, Inventory.cluster_summaries())
+  defp load(socket),
+    do:
+      assign(
+        socket,
+        :summaries,
+        Inventory.cluster_summaries() |> SvmmWeb.Scope.clusters(socket.assigns.principal)
+      )
 
   defp error_message(:blank_name), do: "The cluster name cannot be empty"
   defp error_message(:duplicate_name), do: "A cluster with that name already exists"
@@ -69,6 +75,7 @@ defmodule SvmmWeb.ClusterLive.Index do
       />
 
       <.form
+        :if={@principal.role == "admin"}
         for={@form}
         id="cluster-form"
         phx-submit="create"
@@ -146,7 +153,7 @@ defmodule SvmmWeb.ClusterLive.Index do
                 </.link>
               </td>
               <td class="px-4 py-2 text-right">
-                <span :if={c.id} class="inline-flex gap-3">
+                <span :if={c.id != nil and @principal.role == "admin"} class="inline-flex gap-3">
                   <button phx-click="edit" phx-value-id={c.id} class="text-sm text-primary">
                     Rename
                   </button>

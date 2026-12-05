@@ -11,11 +11,13 @@ defmodule SvmmWeb.Layouts do
   # and other static content.
   embed_templates "layouts/*"
 
+  # {key, label, path, the permission that shows it}
   @nav [
-    {:overview, "Overview", "/"},
-    {:clusters, "Clusters", "/clusters"},
-    {:hosts, "Hosts", "/hosts"},
-    {:vms, "VMs", "/vms"}
+    {:overview, "Overview", "/", :read},
+    {:clusters, "Clusters", "/clusters", :read},
+    {:hosts, "Hosts", "/hosts", :read},
+    {:vms, "VMs", "/vms", :view},
+    {:users, "Users", "/admin/users", :admin}
   ]
 
   @doc """
@@ -35,7 +37,15 @@ defmodule SvmmWeb.Layouts do
   slot :inner_block, required: true
 
   def app(assigns) do
-    assigns = assign(assigns, :nav, @nav)
+    principal = assigns.current_user && Svmm.Auth.Policy.principal(assigns.current_user)
+
+    nav =
+      for {key, label, path, permission} <- @nav,
+          principal && Svmm.Auth.Policy.allowed?(principal, permission),
+          do: {key, label, path}
+
+    assigns =
+      assigns |> assign(:nav, nav) |> assign(:admin?, principal && principal.role == "admin")
 
     ~H"""
     <header class="border-b border-base-300 bg-base-100">
@@ -59,6 +69,7 @@ defmodule SvmmWeb.Layouts do
         <div :if={@current_user} class="flex items-center gap-3 text-sm">
           <span class="text-base-content/60" id="current-user">{@current_user.username}</span>
           <.link
+            :if={@admin?}
             navigate={~p"/server"}
             id="nav-server"
             aria-current={if @active == :server, do: "page"}
@@ -69,6 +80,14 @@ defmodule SvmmWeb.Layouts do
             ]}
           >
             Infrastructure
+          </.link>
+          <.link
+            navigate={~p"/account/password"}
+            id="nav-password"
+            title="Change your password"
+            class="rounded-md px-2 py-1 text-base-content/60 hover:bg-base-200"
+          >
+            Password
           </.link>
           <.link
             navigate={~p"/account/tokens"}

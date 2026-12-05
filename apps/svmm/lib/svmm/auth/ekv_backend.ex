@@ -170,7 +170,7 @@ defmodule Svmm.Auth.EKVBackend do
   end
 
   defp admin_password do
-    case Application.get_env(:svmm, :admin_password) || System.get_env("SVMM_ADMIN_PASSWORD") do
+    case Svmm.Config.load()["SVMM_ADMIN_PASSWORD"] do
       pw when is_binary(pw) and pw != "" -> pw
       _ -> nil
     end

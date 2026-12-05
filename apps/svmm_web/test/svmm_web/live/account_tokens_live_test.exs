@@ -37,7 +37,8 @@ defmodule SvmmWeb.AccountTokensLiveTest do
     assert has_element?(view, "#tokens")
   end
 
-  test "a role above your own is refused, a blank name too", %{conn: conn} do
+  test "a role above your own is refused, a blank name too" do
+    %{conn: conn} = log_in_as(build_conn(), ["viewer"], [])
     {:ok, view, _} = live(conn, ~p"/account/tokens")
 
     render_submit(view, "create", %{"token" => %{"name" => "x", "role" => "admin", "days" => "1"}})

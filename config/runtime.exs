@@ -73,13 +73,18 @@ if config_env() == :prod do
       """
 
   # Make it possiblle to configure the cluster and the host in an HA environment, using DNS records.
-  host = setting.("PHX_HOST", nil) || setting.("DNS_CLUSTER_QUERY", nil) || "localhost"
+  host =
+    setting.("PHX_HOST", nil) || setting.("DNS_CLUSTER_QUERY", nil) || setting.("SERVER_IP", nil) ||
+      "localhost"
 
   config :svmm_web, SvmmWeb.Endpoint,
     url: [host: host],
     # TODO: look at notes to force HTTPS.
     # The bind address comes from LISTEN_IP (see the top of this file).
     secret_key_base: secret_key_base
+
+  # A release has no `mix phx.server`: start the endpoint (only a primary has one).
+  config :svmm_web, SvmmWeb.Endpoint, server: true
 
   # ## Using releases
   #

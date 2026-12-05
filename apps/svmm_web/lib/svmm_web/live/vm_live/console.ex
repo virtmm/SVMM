@@ -36,7 +36,7 @@ defmodule SvmmWeb.VmLive.Console do
   end
 
   defp open(%{assigns: %{agent_id: agent_id, uuid: uuid}} = socket) do
-    case Inventory.get_vm(agent_id, uuid) do
+    case SvmmWeb.Scope.one(Inventory.get_vm(agent_id, uuid), socket.assigns.principal) do
       nil ->
         assign(socket, error: "The VM no longer exists.")
 

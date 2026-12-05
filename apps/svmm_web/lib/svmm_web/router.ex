@@ -40,10 +40,16 @@ defmodule SvmmWeb.Router do
     pipe_through [:browser, :require_authenticated_user]
 
     live_session :authenticated,
-      on_mount: [{SvmmWeb.UserAuth, :require_authenticated}, SvmmWeb.LiveRefresh] do
+      on_mount: [
+        {SvmmWeb.UserAuth, :require_authenticated},
+        {SvmmWeb.UserAuth, :authorize},
+        SvmmWeb.LiveRefresh
+      ] do
       live "/", OverviewLive
       live "/server", ServerLive
       live "/account/tokens", AccountLive.Tokens
+      live "/account/password", AccountLive.Password
+      live "/admin/users", UserLive.Index
       live "/clusters", ClusterLive.Index
       live "/hosts", HostLive.Index
       live "/hosts/:uuid", HostLive.Show
@@ -74,6 +80,11 @@ defmodule SvmmWeb.Router do
     post "/connections/:agent_id/pools/:pool/volumes/refresh", VolumeController, :refresh
     delete "/connections/:agent_id/pools/:pool/volumes/:name", VolumeController, :delete
 
+    post "/connections/:agent_id/networks", NetworkController, :create
+    post "/connections/:agent_id/networks/:network/actions/:op", NetworkController, :run
+    post "/connections/:agent_id/pools", PoolController, :create
+    post "/connections/:agent_id/pools/:pool/actions/:op", PoolController, :run
+
     get "/vms", VmController, :index
     post "/vms", VmController, :create
     get "/vms/:agent_id/:uuid", VmController, :show
@@ -81,6 +92,12 @@ defmodule SvmmWeb.Router do
     put "/vms/:agent_id/:uuid/xml", VmController, :update_xml
     post "/vms/:agent_id/:uuid/actions/:action", VmController, :power
     put "/vms/:agent_id/:uuid/cdroms/:target", VmController, :media
+
+    get "/vms/:agent_id/:uuid/interfaces", InterfaceController, :index
+    post "/vms/:agent_id/:uuid/interfaces", InterfaceController, :create
+    patch "/vms/:agent_id/:uuid/interfaces/:mac", InterfaceController, :update
+    delete "/vms/:agent_id/:uuid/interfaces/:mac", InterfaceController, :delete
+    put "/vms/:agent_id/:uuid/interfaces/:mac/link", InterfaceController, :link
 
     get "/commands", CommandController, :index
     get "/commands/:id", CommandController, :show

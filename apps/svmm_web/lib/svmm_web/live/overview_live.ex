@@ -6,8 +6,7 @@ defmodule SvmmWeb.OverviewLive do
   """
   use SvmmWeb, :live_view
 
-  alias Svmm.Inventory
-  alias SvmmWeb.Format
+  alias SvmmWeb.{Format, Scope}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -19,12 +18,16 @@ defmodule SvmmWeb.OverviewLive do
 
   defp load(socket) do
     now = DateTime.utc_now()
-    hosts = Inventory.list_hosts(now)
+    principal = socket.assigns.principal
+    %{hosts: hosts, connections: connections, counts: counts} = Scope.snapshot(principal, now)
 
     socket
     |> assign(:now, now)
-    |> assign(:counts, Inventory.counts(now))
-    |> assign(:attention, attention(hosts, Inventory.list_connections([], now)))
+    |> assign(:counts, counts)
+    |> assign(
+      :attention,
+      attention(hosts, connections)
+    )
   end
 
   # {id, link, text} per thing that needs a look, most serious first.

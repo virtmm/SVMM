@@ -81,7 +81,7 @@ defmodule SvmmSchedulerTest do
       assert {:ok, "a1"} = Placement.target(:ping, %{}, "a1", [])
       assert {:ok, "a1"} = Placement.target(:full_refresh, %{}, "a1", [])
 
-      for action <- [:define_vm, :create_network, :network_action] do
+      for action <- [:define_vm, :create_network, :network_action, :create_pool, :pool_action] do
         assert {:ok, "a1"} = Placement.target(action, %{name: "n"}, "a1", [])
         assert {:error, :agent_required} = Placement.target(action, %{name: "n"}, nil, [])
       end

@@ -37,10 +37,16 @@ defmodule SvmmWeb.ConnCase do
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
 
-  @doc "Creates a user, logs the connection in and returns `%{conn: conn, user: name}`."
-  def register_and_log_in(%{conn: conn}) do
+  @doc """
+  Creates an admin, logs the connection in and returns `%{conn: conn, user: name}`. Tests of the
+  roles use `log_in_as/3`.
+  """
+  def register_and_log_in(%{conn: conn}), do: log_in_as(conn, ["admin"], [])
+
+  @doc "Creates a user with `roles` and `clusters` (ids) and logs the connection in as them."
+  def log_in_as(conn, roles, clusters) do
     name = "user-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
-    :ok = EKVBackend.put_user(name, "password123", ["viewer"])
+    :ok = EKVBackend.put_user(name, "password123", roles, clusters: clusters)
     ExUnit.Callbacks.on_exit(fn -> EKV.delete(:svmm_cluster, "auth/users/" <> name) end)
 
     conn = Plug.Test.init_test_session(conn, %{"username" => name})

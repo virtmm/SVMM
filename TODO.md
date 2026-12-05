@@ -59,8 +59,9 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 - [x] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
 - [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
-- [ ] VM NICs: add, edit, remove, plug/unplug, user-mode port forwards *(spec: `network.md` §3, §4)*
-- [ ] Storage pools: list, create, activate, deactivate, delete, refresh *(spec: `storage.md` §2)*
+- [x] VM NICs: add, edit, remove, plug/unplug, live and in the saved definition (VM page and REST API; mocks only, not tried against a real libvirt). User-mode port forwards are not done *(spec: `network.md` §3, §4)*
+- [ ] Out-of-band management network: server and agent traffic (gRPC commands and events, heartbeats, Erlang distribution and replication) bind to and connect over their own interface and address, separate from (1) the API and UI network, (2) VM-to-VM traffic and (3) user-to-VM traffic. Needs a separate listen address for gRPC and for distribution, the agent connecting through it, and the console tunnel choosing its network; document the firewall layout
+- [x] Storage pools: list, create (dir and NFS), start, stop, delete (refused while a VM has a disk in it, optionally with its volumes), autostart, refresh (host page and REST API; mocks only). Other pool types (LVM, iSCSI, ...) are not done *(spec: `storage.md` §2)*
 - [~] Volumes: list and delete done (on demand, cached with age, in-use protection); create and usage graph not yet *(spec: `storage.md` §3)*
 - [ ] VM disks: add (new, existing, path), edit, detach with optional image delete *(spec: `storage.md` §4)*
 - [x] CD-ROM insert and eject (`change_media`, VM page; not tried against a real libvirt) *(spec: `storage.md` §4.5)*
@@ -69,14 +70,14 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 5. Consoles & Logs
 
-- [ ] VNC console in the browser through a server proxy (the graphical console; RDP dropped, SPICE not offered) *(spec: `vm.md` §9.1)*. Built for **system** connections; not yet tried against a real libvirt host or a browser
+- [x] VNC console in the browser through a server proxy (the graphical console; RDP dropped, SPICE not offered) *(spec: `vm.md` §9.1)*. Built for **system** connections. Tested by hand against a real libvirt host and a browser, inline and in its own window
   - [x] Add a `ConsoleTunnel` stream to `svmm-proto` (raw bytes, session id; see architecture §22.6)
   - [x] Server: single-use console session tokens (`Svmm.Console`), owner check, WebSocket bridge (`SvmmWeb.ConsoleSocket`)
   - [x] Agent: `open_console` command, VNC endpoint from the domain XML (unix socket or loopback only), relay
   - [x] UI: noVNC (vendored 1.5.0) in a LiveView hook; Console button on the VM page
   - [x] VNC console inline, with the option to open it in a window of its own (`/vms/:agent_id/:uuid/console`, "Open in a new window"), which closes the inline one, so it can be resized; the picture scales with the window
   - [ ] Serial console in its own window too
-  - [ ] Try it with a real browser and libvirt (the byte path is tested end to end with a WebSocket client and a fake VNC server, not with noVNC)
+  - [x] Tried by hand with a real browser and libvirt: the inline console and the detached window both work (the automated tests still use a WebSocket client and a fake VNC server, not noVNC)
   - [ ] Console on *session* connections (they often use a TCP port on localhost; refused for now)
   - [ ] Backpressure on the relay (a slow browser lets bytes queue in the process mailbox)
   - [ ] Prompt for the VNC password without `window.prompt`
@@ -131,9 +132,9 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [ ] Document the threat model and the limitation that agent identity is self-declared until mTLS lands
   - [ ] *(Later)* TPM-bound agent keys, FDO enrolment, WebAuthn for operator login
   - [ ] *(Future)* Operator pairing with a 5 digit short authentication string: pending hosts (heartbeat only) approved in the UI and added to a cluster, replacing manual token enrolment for interactive installs (architecture §22.6)
-- [ ] User management, being able to create users, log in, etc.
-- [ ] GUI for user management
-- [~] User permissions: viewer, power_user, admin enforced in the REST API; UI enforcement and the admin page to come
+- [x] User management: create, change role and clusters, set password, revoke tokens, delete; change your own password
+- [x] GUI for user management (`/admin/users`, admins only)
+- [x] User permissions: viewer, power_user, admin enforced in the REST API and in the web UI (pages, events and cluster scope)
 - [ ] Never persist secrets (cloud-init passwords, console credentials) in domain XML or topology
 
 ## 8. APIs & Integrations
@@ -144,6 +145,10 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 9. Packaging & Distribution
 
+- [x] The release checks its own settings at boot (`Svmm.Config.problems/1`, with `SERVER_IP`, long names, cookie, data dir, TLS files) and `rel/env.sh.eex` gives it its long name and cookie; `scripts/svmm_server.sh` is the development helper (`dev`, `build`, `sbom`)
+- [x] SBOM: the `sbom` dependency (dev only) gives `mix do compile + sbom.cyclonedx`; `svmm_server.sh sbom` and `build` write `bom.cdx.json`
+- [ ] CI publishes `bom.cdx.json` with the release
+- [ ] Ship the release under systemd (`ExecStart=scripts/svmm_server.sh start`)
 - [ ] Packages for SLES (RPM / zypper spec and systemd units)
   - [ ] Server package: on first install create the CA and server certificate in `/etc/svmm/pki` (key `0600`, SELinux labels)
   - [ ] Agent package: generate the agent key locally; no enrolment in the scriptlet; make libvirt VNC listen on a unix socket / localhost only
@@ -169,5 +174,8 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 - [ ] Header status indicator for hosts that need attention
 - [x] VNC console toolbar: full screen, scaling, quality, special keys (Ctrl+Alt+Del and others); clipboard sync still open
 - [x] REST API `/api/v1` with bearer tokens, role and per-cluster authorization, audit trail (see §21.16)
-- [ ] Enforce roles and cluster scope in the web UI (today only the API does), audit UI actions, admin page for users and cluster access
+- [x] Enforce roles and cluster scope in the web UI, audit UI actions, admin page for users and cluster access
+- [ ] Capabilities for every guest architecture and machine type (done in the agent: `guests` and `guest_machines`); the UI does not use them yet to offer other architectures when creating a VM
+- [x] REST API for virtual networks (create, start, stop, delete, autostart)
+- [ ] A way to check that networks and pools match across a cluster
 - [ ] Rate-limit failed token authentication; JWT/OIDC to replace API tokens; token scopes narrower than a role

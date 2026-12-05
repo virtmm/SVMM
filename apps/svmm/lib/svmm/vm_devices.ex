@@ -25,7 +25,8 @@ defmodule Svmm.VmDevices do
           mac: String.t(),
           model: String.t(),
           source: String.t(),
-          target: String.t()
+          target: String.t(),
+          link: String.t()
         }
 
   @doc "Disks (hard disks, CD-ROMs, floppies) and network interfaces of the domain XML."
@@ -213,7 +214,8 @@ defmodule Svmm.VmDevices do
       mac: text(el, ~c"mac/@address"),
       model: text(el, ~c"model/@type"),
       source: interface_source(el, type),
-      target: text(el, ~c"target/@dev")
+      target: text(el, ~c"target/@dev"),
+      link: text(el, ~c"link/@state", "up")
     }
   end
 

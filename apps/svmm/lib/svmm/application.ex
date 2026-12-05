@@ -18,6 +18,7 @@ defmodule Svmm.Application do
   def start(_type, _args) do
     config = Svmm.Config.load()
     role = Svmm.Config.node_role(config)
+    check_settings!(config)
 
     setup_distribution(config)
     Svmm.Startup.log(config)
@@ -50,6 +51,16 @@ defmodule Svmm.Application do
     end
   end
 
+  defp check_settings!(config) do
+    with true <- Application.get_env(:svmm, :strict_config, false),
+         [_ | _] = problems <- Svmm.Config.problems(config) do
+      raise "SVMM cannot start, fix the settings (environment or svmm.conf):\n  - " <>
+              Enum.join(problems, "\n  - ")
+    end
+
+    :ok
+  end
+
   defp topologies(config) do
     if addr = Svmm.Config.primary_address(config) do
       [
@@ -64,7 +75,7 @@ defmodule Svmm.Application do
   end
 
   defp setup_distribution(config) do
-    node_name = Svmm.Config.node_name(config)
+    node_name = Svmm.Config.node_name(config) || Svmm.Config.default_node_name(config)
     cookie = Svmm.Config.cookie(config)
 
     if node_name && not Node.alive?() do
@@ -99,16 +110,24 @@ defmodule Svmm.Application do
   def children_for_role(config, ekv_overrides \\ []) do
     role = Svmm.Config.node_role(config)
 
-    base_children = [
-      {Cluster.Supervisor, [topologies(config), [name: Svmm.ClusterSupervisor]]},
-      {Phoenix.PubSub, name: Svmm.PubSub},
-      {Svmm.Agents.Registry, []},
-      {Svmm.Agents.RuntimeTables, []},
-      {Svmm.Agents.Commands, []},
-      {Svmm.Console, []}
-    ]
+    # Every node joins the Erlang cluster. Only a primary has agents, commands and consoles;
+    # a replica runs nothing but clustering and the EKV observer, so it needs few resources.
+    cluster = {Cluster.Supervisor, [topologies(config), [name: Svmm.ClusterSupervisor]]}
 
-    base_children ++ role_children(role, config, ekv_overrides)
+    runtime_children =
+      if role == :primary do
+        [
+          {Phoenix.PubSub, name: Svmm.PubSub},
+          {Svmm.Agents.Registry, []},
+          {Svmm.Agents.RuntimeTables, []},
+          {Svmm.Agents.Commands, []},
+          {Svmm.Console, []}
+        ]
+      else
+        []
+      end
+
+    [cluster | runtime_children] ++ role_children(role, config, ekv_overrides)
   end
 
   defp role_children(:primary, config, ekv_overrides) do

@@ -30,6 +30,15 @@ defmodule Svmm.Agents.Command do
       System connections only.
     * `:network_action` - `name` and `op` (`:start`, `:stop`, `:delete`, `:autostart_on` or
       `:autostart_off`); acts on a virtual network. Deleting an active one is refused by the agent.
+    * `:create_pool` - `name`, `type` (`:dir` or `:netfs`), `target_path` (absolute), `source_host` and
+      `source_dir` (NFS only), `autostart`, `start` (booleans, default `false`); defines a storage pool.
+    * `:pool_action` - `name` and `op` (`:start`, `:stop`, `:delete`, `:autostart_on`, `:autostart_off` or
+      `:refresh`), `delete_volumes` (boolean, default `false`, with `:delete`). The agent refuses to
+      delete a pool a VM has a disk in.
+    * `:change_interface` - `vm_uuid`, `op` (`:add`, `:edit`, `:remove` or `:set_link`) and the NIC:
+      `mac` (empty on `:add` for a generated one), `new_mac` (`:edit`, shut-off VMs only), `type`
+      (`"network"`, `"bridge"` or `"user"`), `source`, `model` (default virtio), `link_up` (`:set_link`).
+      Applied to the running VM and the saved definition; `:edit` changes the definition only.
     * `:full_refresh` - none; the agent resends registration, VMs and sync
 
   Build commands with `build/3`, which validates them. The `id` identifies the
@@ -57,6 +66,9 @@ defmodule Svmm.Agents.Command do
           | :create_vm
           | :create_network
           | :network_action
+          | :create_pool
+          | :pool_action
+          | :change_interface
           | :full_refresh
   @type t :: %__MODULE__{
           action: action() | atom() | String.t(),
@@ -80,12 +92,20 @@ defmodule Svmm.Agents.Command do
     :create_vm,
     :create_network,
     :network_action,
+    :create_pool,
+    :pool_action,
+    :change_interface,
     :full_refresh
   ]
   @max_xml 1_048_576
   @network_modes [:nat, :isolated, :bridge]
   @network_ops [:start, :stop, :delete, :autostart_on, :autostart_off]
   @network_name ~r/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+  @pool_types [:dir, :netfs]
+  @pool_ops [:start, :stop, :delete, :autostart_on, :autostart_off, :refresh]
+  @interface_ops [:add, :edit, :remove, :set_link]
+  @interface_types ["", "network", "bridge", "user"]
+  @mac ~r/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/
   @vm_actions [:start_vm, :reboot_vm, :pause_vm, :resume_vm]
 
   @doc "The actions the protocol supports."
@@ -216,7 +236,79 @@ defmodule Svmm.Agents.Command do
     end
   end
 
+  defp normalize(:create_pool, params) do
+    with {:ok, name} <- network_name(params),
+         type when type in @pool_types <- Map.get(params, :type),
+         target when is_binary(target) <- Map.get(params, :target_path),
+         true <- path?(target),
+         host when is_binary(host) and byte_size(host) <= 253 <- Map.get(params, :source_host, ""),
+         dir when is_binary(dir) <- Map.get(params, :source_dir, ""),
+         true <- dir == "" or path?(dir),
+         true <- type == :netfs or (host == "" and dir == ""),
+         true <- type == :dir or (host != "" and dir != ""),
+         {:ok, flags} <- booleans(params, [:autostart, :start]) do
+      {:ok,
+       Map.merge(
+         %{name: name, type: type, target_path: target, source_host: host, source_dir: dir},
+         flags
+       )}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:pool_action, params) do
+    with {:ok, name} <- network_name(params),
+         op when op in @pool_ops <- Map.get(params, :op),
+         {:ok, flags} <- booleans(params, [:delete_volumes]) do
+      {:ok, Map.merge(%{name: name, op: op}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:change_interface, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         op when op in @interface_ops <- Map.get(params, :op),
+         {:ok, mac} <- mac_param(params, :mac),
+         {:ok, new_mac} <- mac_param(params, :new_mac),
+         true <- op == :add or mac != "",
+         type when type in @interface_types <- Map.get(params, :type, ""),
+         source when is_binary(source) and byte_size(source) <= 64 <- Map.get(params, :source, ""),
+         model when is_binary(model) and byte_size(model) <= 64 <- Map.get(params, :model, ""),
+         {:ok, flags} <- booleans(params, [:link_up]) do
+      {:ok,
+       Map.merge(
+         %{
+           vm_uuid: uuid,
+           op: op,
+           mac: mac,
+           new_mac: new_mac,
+           type: type,
+           source: source,
+           model: model
+         },
+         flags
+       )}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
   defp normalize(:full_refresh, _params), do: {:ok, %{}}
+
+  defp mac_param(params, key) do
+    case Map.get(params, key, "") do
+      "" ->
+        {:ok, ""}
+
+      mac when is_binary(mac) ->
+        if Regex.match?(@mac, mac), do: {:ok, mac}, else: {:error, :invalid_params}
+
+      _ ->
+        {:error, :invalid_params}
+    end
+  end
 
   defp network_name(params) do
     case Map.get(params, :name) do

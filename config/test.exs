@@ -23,7 +23,8 @@ config :phoenix,
 
 config :svmm,
   ekv_data_dir: Path.join(System.tmp_dir!(), "svmm_test_ekv"),
-  grpc_enabled: false
+  grpc_enabled: false,
+  default_node_name: false
 
 # Cheap password hashing in tests, and a known admin for bootstrap tests.
 config :svmm, password_iterations: 1_000

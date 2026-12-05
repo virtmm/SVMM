@@ -60,14 +60,17 @@ defmodule SvmmWeb.VmLive.Index do
   end
 
   defp load(socket) do
-    all = Inventory.list_vms()
+    principal = socket.assigns.principal
+    all = Inventory.list_vms() |> SvmmWeb.Scope.vms(principal)
     vms = Query.vms(all, socket.assigns.filters, socket.assigns.sort)
 
     socket
-    |> assign(:clusters, Inventory.list_clusters())
+    |> assign(:clusters, Inventory.list_clusters() |> SvmmWeb.Scope.clusters(principal))
     |> assign(
       :hosts,
-      Inventory.list_hosts() |> Enum.sort_by(&String.downcase(Format.host_name(&1)))
+      Inventory.list_hosts()
+      |> SvmmWeb.Scope.hosts(principal)
+      |> Enum.sort_by(&String.downcase(Format.host_name(&1)))
     )
     |> assign(:states, all |> Enum.map(& &1.effective_state) |> Enum.uniq() |> Enum.sort())
     |> assign(:total, length(all))
@@ -113,6 +116,7 @@ defmodule SvmmWeb.VmLive.Index do
       >
         <:actions>
           <.link
+            :if={Svmm.Auth.Policy.allowed?(@principal, :manage)}
             navigate={~p"/vms/new"}
             id="create-vm-link"
             class="rounded-md border border-primary px-3 py-1.5 text-sm text-primary hover:bg-primary/10"

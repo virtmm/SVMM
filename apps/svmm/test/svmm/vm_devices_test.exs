@@ -33,7 +33,7 @@ defmodule Svmm.VmDevicesTest do
         <model type='virtio'/>
         <target dev='vnet3'/>
       </interface>
-      <interface type='bridge'><mac address='52:54:00:00:00:01'/><source bridge='br0'/></interface>
+      <interface type='bridge'><mac address='52:54:00:00:00:01'/><source bridge='br0'/><link state='down'/></interface>
       <interface type='user'><mac address='52:54:00:00:00:02'/></interface>
     </devices>
   </domain>
@@ -67,10 +67,11 @@ defmodule Svmm.VmDevicesTest do
              mac: "52:54:00:aa:bb:cc",
              model: "virtio",
              source: "default",
-             target: "vnet3"
+             target: "vnet3",
+             link: "up"
            }
 
-    assert %{type: "bridge", source: "br0", model: ""} = bridge
+    assert %{type: "bridge", source: "br0", model: "", link: "down"} = bridge
     assert %{type: "user", source: ""} = user
   end
 

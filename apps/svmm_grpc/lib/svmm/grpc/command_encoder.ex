@@ -7,7 +7,14 @@ defmodule Svmm.Grpc.CommandEncoder do
   """
 
   alias Io.Cloudevents.V1.CloudEvent
-  alias Svmm.Agent.V1.{CreateNetworkCommand, VmSpec}
+
+  alias Svmm.Agent.V1.{
+    ChangeInterfaceCommand,
+    CreateNetworkCommand,
+    CreatePoolCommand,
+    VmSpec
+  }
+
   alias Svmm.Agents.Command
   alias SvmmProto.Events
 
@@ -83,6 +90,38 @@ defmodule Svmm.Grpc.CommandEncoder do
   def to_cloud_event(%Command{id: id, action: :network_action, params: %{name: name, op: op}}),
     do: {:ok, Events.new_network_action(id, name, network_op(op))}
 
+  def to_cloud_event(%Command{id: id, action: :create_pool, params: params}) do
+    cmd = %CreatePoolCommand{
+      name: params.name,
+      type: pool_type(params.type),
+      target_path: params.target_path,
+      source_host: params.source_host,
+      source_dir: params.source_dir,
+      autostart: params.autostart,
+      start: params.start
+    }
+
+    {:ok, Events.new_create_pool(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :pool_action, params: params}),
+    do: {:ok, Events.new_pool_action(id, params.name, pool_op(params.op), params.delete_volumes)}
+
+  def to_cloud_event(%Command{id: id, action: :change_interface, params: params}) do
+    cmd = %ChangeInterfaceCommand{
+      vm_uuid: params.vm_uuid,
+      op: interface_op(params.op),
+      mac: params.mac,
+      new_mac: params.new_mac,
+      type: params.type,
+      source: params.source,
+      model: params.model,
+      link_up: params.link_up
+    }
+
+    {:ok, Events.new_change_interface(id, cmd)}
+  end
+
   def to_cloud_event(%Command{id: id, action: :full_refresh}),
     do: {:ok, Events.new_full_refresh(id)}
 
@@ -118,6 +157,21 @@ defmodule Svmm.Grpc.CommandEncoder do
   defp network_op(:delete), do: :ACTION_DELETE
   defp network_op(:autostart_on), do: :ACTION_AUTOSTART_ON
   defp network_op(:autostart_off), do: :ACTION_AUTOSTART_OFF
+
+  defp pool_type(:dir), do: :TYPE_DIR
+  defp pool_type(:netfs), do: :TYPE_NETFS
+
+  defp pool_op(:start), do: :ACTION_START
+  defp pool_op(:stop), do: :ACTION_STOP
+  defp pool_op(:delete), do: :ACTION_DELETE
+  defp pool_op(:autostart_on), do: :ACTION_AUTOSTART_ON
+  defp pool_op(:autostart_off), do: :ACTION_AUTOSTART_OFF
+  defp pool_op(:refresh), do: :ACTION_REFRESH
+
+  defp interface_op(:add), do: :OP_ADD
+  defp interface_op(:edit), do: :OP_EDIT
+  defp interface_op(:remove), do: :OP_REMOVE
+  defp interface_op(:set_link), do: :OP_SET_LINK
 
   defp firmware(:uefi), do: :FIRMWARE_UEFI
   defp firmware(_bios), do: :FIRMWARE_BIOS

@@ -134,4 +134,50 @@ defmodule Svmm.Grpc.CommandEncoderTest do
       assert {:ok, %{name: "lab", action: ^wire}} = Events.parse_network_action(ev)
     end
   end
+
+  test "pool and interface commands" do
+    assert {:ok, ev} =
+             encode(:create_pool, %{
+               name: "p",
+               type: :netfs,
+               target_path: "/mnt/p",
+               source_host: "nas",
+               source_dir: "/e",
+               autostart: true,
+               start: true
+             })
+
+    assert {:ok,
+            %{name: "p", type: :TYPE_NETFS, source_host: "nas", autostart: true, start: true}} =
+             Events.parse_create_pool(ev)
+
+    for {op, wire} <- [
+          start: :ACTION_START,
+          stop: :ACTION_STOP,
+          delete: :ACTION_DELETE,
+          autostart_on: :ACTION_AUTOSTART_ON,
+          autostart_off: :ACTION_AUTOSTART_OFF,
+          refresh: :ACTION_REFRESH
+        ] do
+      assert {:ok, ev} = encode(:pool_action, %{name: "p", op: op, delete_volumes: true})
+      assert {:ok, %{action: ^wire, delete_volumes: true}} = Events.parse_pool_action(ev)
+    end
+
+    for {op, wire} <- [add: :OP_ADD, edit: :OP_EDIT, remove: :OP_REMOVE, set_link: :OP_SET_LINK] do
+      assert {:ok, ev} =
+               encode(:change_interface, %{
+                 vm_uuid: "u1",
+                 op: op,
+                 mac: "52:54:00:aa:bb:cc",
+                 new_mac: "",
+                 model: "",
+                 type: "network",
+                 source: "lab",
+                 link_up: true
+               })
+
+      assert {:ok, %{vm_uuid: "u1", op: ^wire, source: "lab", link_up: true}} =
+               Events.parse_change_interface(ev)
+    end
+  end
 end

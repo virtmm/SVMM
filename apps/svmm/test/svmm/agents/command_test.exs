@@ -20,6 +20,9 @@ defmodule Svmm.Agents.CommandTest do
              :create_vm,
              :create_network,
              :network_action,
+             :create_pool,
+             :pool_action,
+             :change_interface,
              :full_refresh
            ]
   end
@@ -208,6 +211,88 @@ defmodule Svmm.Agents.CommandTest do
           ] do
         assert {:error, :invalid_params} = Command.build("c", :network_action, bad), inspect(bad)
       end
+    end
+  end
+
+  describe "pools and interfaces" do
+    test "create_pool checks the kind of pool" do
+      dir = %{name: "p", type: :dir, target_path: "/srv/p"}
+
+      assert {:ok, %{params: %{source_host: "", autostart: false, start: false}}} =
+               Command.build("c", :create_pool, dir)
+
+      nfs = %{
+        name: "n",
+        type: :netfs,
+        target_path: "/mnt/n",
+        source_host: "nas",
+        source_dir: "/e"
+      }
+
+      assert {:ok, %{params: %{type: :netfs}}} = Command.build("c", :create_pool, nfs)
+
+      for bad <- [
+            %{dir | type: :lvm},
+            %{dir | target_path: "rel"},
+            Map.put(dir, :source_host, "nas"),
+            %{nfs | source_dir: ""},
+            Map.delete(nfs, :source_host),
+            Map.put(dir, :start, "yes"),
+            %{dir | name: "a/b"}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :create_pool, bad), inspect(bad)
+      end
+    end
+
+    test "pool_action needs a name and a known op" do
+      for op <- [:start, :stop, :delete, :autostart_on, :autostart_off, :refresh] do
+        assert {:ok, %{params: %{op: ^op, delete_volumes: false}}} =
+                 Command.build("c", :pool_action, %{name: "p", op: op})
+      end
+
+      assert {:ok, %{params: %{delete_volumes: true}}} =
+               Command.build("c", :pool_action, %{name: "p", op: :delete, delete_volumes: true})
+
+      for bad <- [
+            %{op: :start},
+            %{name: "p", op: :nope},
+            %{name: "p", op: :delete, delete_volumes: 1}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :pool_action, bad), inspect(bad)
+      end
+    end
+
+    test "change_interface checks the NIC" do
+      vm = %{vm_uuid: "u1"}
+
+      assert {:ok, %{params: %{op: :add, mac: "", model: "", link_up: false}}} =
+               Command.build(
+                 "c",
+                 :change_interface,
+                 Map.merge(vm, %{op: :add, type: "network", source: "lab"})
+               )
+
+      assert {:ok, %{params: %{op: :set_link, link_up: true}}} =
+               Command.build(
+                 "c",
+                 :change_interface,
+                 Map.merge(vm, %{op: :set_link, mac: "52:54:00:aa:bb:cc", link_up: true})
+               )
+
+      for bad <- [
+            %{op: :add, type: "tap"},
+            %{op: :remove},
+            %{op: :remove, mac: "nope"},
+            %{op: :edit, mac: "52:54:00:aa:bb:cc", new_mac: "x"},
+            %{op: :nope, mac: "52:54:00:aa:bb:cc"},
+            %{op: :add, source: String.duplicate("a", 65)}
+          ] do
+        assert {:error, :invalid_params} =
+                 Command.build("c", :change_interface, Map.merge(vm, bad)),
+               inspect(bad)
+      end
+
+      assert {:error, :invalid_params} = Command.build("c", :change_interface, %{op: :add})
     end
   end
 

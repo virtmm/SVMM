@@ -211,19 +211,36 @@ defmodule SvmmWeb.VmLive.New do
   defp unused?({key, _}), do: String.starts_with?(key, "_unused_")
 
   defp submit(socket, params, source) do
-    opts = [start: params["start"] == "true"] ++ host_option(params["host"])
-
-    case SvmmScheduler.create_vm(source, opts) do
-      {:ok, %{id: id}} ->
-        socket |> assign(command: id) |> assign_form(params, [])
-
+    with {:ok, place} <- placement(socket, params["host"]),
+         {:ok, %{id: id}} <-
+           SvmmScheduler.create_vm(source, [start: params["start"] == "true"] ++ place) do
+      socket |> assign(command: id) |> assign_form(params, [])
+    else
       {:error, reason} ->
         socket |> assign(error: schedule_error(reason)) |> assign_form(params, [])
     end
   end
 
-  defp host_option(""), do: []
-  defp host_option(uuid), do: [host_uuid: uuid]
+  # The host the user picked must be one they see; "Automatic" stays inside their clusters.
+  defp placement(socket, host) do
+    p = socket.assigns.principal
+
+    cond do
+      host != "" ->
+        if Enum.any?(socket.assigns.hosts, &(&1.uuid == host)),
+          do: {:ok, [host_uuid: host]},
+          else: {:error, :unknown_host}
+
+      p.clusters == :all ->
+        {:ok, []}
+
+      length(p.clusters) == 1 ->
+        {:ok, [cluster_id: hd(p.clusters)]}
+
+      true ->
+        {:error, :choose_host}
+    end
+  end
 
   # The raw XML tab: only checked for being present; libvirt and the agent do the rest.
   defp source(%{"tab" => "xml", "xml" => xml}) do
@@ -293,7 +310,7 @@ defmodule SvmmWeb.VmLive.New do
   end
 
   defp load_hosts(socket) do
-    hosts = Inventory.list_hosts()
+    hosts = Inventory.list_hosts() |> SvmmWeb.Scope.hosts(socket.assigns.principal)
 
     options =
       for h <- Enum.sort_by(hosts, &(&1.hostname || &1.uuid)) do
@@ -362,6 +379,11 @@ defmodule SvmmWeb.VmLive.New do
 
   defp schedule_error(:insufficient_memory),
     do: "No host has enough free memory for this VM. Lower the memory or choose a host."
+
+  defp schedule_error(:unknown_host), do: "That host no longer exists, or is not one you can use."
+
+  defp schedule_error(:choose_host),
+    do: "You have several clusters: choose a host, so the VM goes where you mean it to."
 
   defp schedule_error(:host_not_found), do: "That host no longer exists."
   defp schedule_error(:host_offline), do: "That host is offline."

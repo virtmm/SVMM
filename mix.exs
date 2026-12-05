@@ -8,7 +8,25 @@ defmodule Svmm.Umbrella.MixProject do
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       aliases: aliases(),
-      listeners: [Phoenix.CodeReloader]
+      listeners: [Phoenix.CodeReloader],
+      releases: releases()
+    ]
+  end
+
+  # One release with every app. The role (primary or replica) is a runtime setting.
+  defp releases do
+    [
+      svmm: [
+        include_executables_for: [:unix],
+        applications: [
+          svmm_topology: :permanent,
+          svmm: :permanent,
+          svmm_scheduler: :permanent,
+          svmm_grpc: :permanent,
+          svmm_web: :permanent,
+          runtime_tools: :permanent
+        ]
+      ]
     ]
   end
 
@@ -35,7 +53,8 @@ defmodule Svmm.Umbrella.MixProject do
       # Required to run "mix format" on ~H/.heex files from the umbrella root
       {:phoenix_live_view, ">= 0.0.0"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
-      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:sbom, "~> 0.7", only: :dev, runtime: false}
     ]
   end
 

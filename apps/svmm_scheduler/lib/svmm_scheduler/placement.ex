@@ -2,13 +2,13 @@ defmodule SvmmScheduler.Placement do
   @moduledoc """
   Chooses the agent that runs an action. Pure: it reads the VM list it is given.
 
-    * VM actions (`:start_vm`, `:stop_vm`, `:delete_vm`, `:change_media`, `:reboot_vm`, `:pause_vm`, `:resume_vm`)
+    * VM actions (`:start_vm`, `:stop_vm`, `:delete_vm`, `:change_media`, `:change_interface`, `:reboot_vm`, `:pause_vm`, `:resume_vm`)
       run on the agent that owns the VM. The VM must be known, and its host alive.
     * `:open_console` runs on the agent that owns the VM too. A VNC console needs a **system**
       connection (a user-level libvirt does not offer one we can relay); a serial console
       works on either, since it goes through libvirt and not a local socket.
     * `:ping`, `:full_refresh`, `:define_vm` (changing the XML of a VM that exists),
-      `:create_network` and `:network_action` are about one agent (its
+      `:create_network`, `:network_action`, `:create_pool` and `:pool_action` are about one agent (its
       libvirt connection), so the caller must name it
       (`agent_id`).
 
@@ -24,7 +24,8 @@ defmodule SvmmScheduler.Placement do
     :reboot_vm,
     :pause_vm,
     :resume_vm,
-    :open_console
+    :open_console,
+    :change_interface
   ]
   @agent_actions [
     :ping,
@@ -33,7 +34,9 @@ defmodule SvmmScheduler.Placement do
     :list_volumes,
     :delete_volume,
     :create_network,
-    :network_action
+    :network_action,
+    :create_pool,
+    :pool_action
   ]
 
   @doc "Actions that target an existing VM."

@@ -19,9 +19,13 @@ defmodule Svmm.Config do
   @keys [
     {"NODE_NAME", :node_name},
     {"ERLANG_COOKIE", :erlang_cookie},
+    # Password of the admin user (created or reset at boot on a primary). See Svmm.Auth.EKVBackend.
+    {"SVMM_ADMIN_PASSWORD", :admin_password},
     {"NODE_ROLE", :node_role},
     {"EKV_DATA_DIR", :ekv_data_dir},
     {"DNS_CLUSTER_QUERY", :dns_cluster_query},
+    # Alias of DNS_CLUSTER_QUERY: the address of the primary.
+    {"SERVER_IP", :server_ip},
     {"CLUSTER_SIZE", :cluster_size},
     {"EKV_SHARDS", :ekv_shards},
     {"GRPC_PORT", :grpc_port},
@@ -92,6 +96,77 @@ defmodule Svmm.Config do
     end
   end
 
+  @doc """
+  The name a node takes when `NODE_NAME` is not set, so it is always distributed (long names)
+  and replicas can join. A primary is `primary@<DNS_CLUSTER_QUERY>` (the name replicas look
+  for; `127.0.0.1` without it); a replica is `replica@<its first non-loopback IPv4 address>`.
+  `nil` when `config :svmm, default_node_name: false` (tests).
+  """
+  @spec default_node_name(%{String.t() => String.t() | nil}) :: atom() | nil
+  def default_node_name(config) do
+    if Application.get_env(:svmm, :default_node_name, true) do
+      host =
+        case node_role(config) do
+          :primary -> primary_address(config) || "127.0.0.1"
+          :replica -> local_address()
+        end
+
+      :"#{node_role(config)}@#{host}"
+    end
+  end
+
+  defp local_address do
+    with {:ok, ifs} <- :inet.getifaddrs(),
+         {_name, opts} <-
+           Enum.find(ifs, fn {_n, o} ->
+             :up in Keyword.get(o, :flags, []) and non_loopback_ipv4(o) != nil
+           end) do
+      opts |> non_loopback_ipv4() |> :inet.ntoa() |> to_string()
+    else
+      _ -> "127.0.0.1"
+    end
+  end
+
+  defp non_loopback_ipv4(opts) do
+    opts
+    |> Keyword.get_values(:addr)
+    |> Enum.find(&(tuple_size(&1) == 4 and elem(&1, 0) != 127))
+  end
+
+  @min_cookie 16
+
+  @doc """
+  What is wrong with the settings of a production node, as messages (empty when fine): the
+  address of the primary, a long node name, the primary's name `primary@<address>` (the one
+  replicas look for), a long cookie and a data directory. `Svmm.Application` refuses to start
+  when this is not empty and `config :svmm, strict_config: true` (production).
+  """
+  @spec problems(%{String.t() => String.t() | nil}) :: [String.t()]
+  def problems(config) do
+    role = node_role(config)
+    addr = primary_address(config)
+    name = node_name(config) || default_node_name(config)
+    cookie = config["ERLANG_COOKIE"] || ""
+
+    [
+      is_nil(addr) and "SERVER_IP (or DNS_CLUSTER_QUERY) is required: the address of the primary",
+      not valid_long_name?(name) and
+        "NODE_NAME must be <name>@<ip or fully qualified host>, not #{name}",
+      role == :primary and addr != nil and name != nil and to_string(name) != "primary@#{addr}" and
+        "a primary's NODE_NAME must be primary@#{addr}: replicas look for exactly that",
+      byte_size(cookie) < @min_cookie and
+        "ERLANG_COOKIE is required, at least #{@min_cookie} characters (openssl rand -base64 32)",
+      is_nil(config["EKV_DATA_DIR"]) and
+        "EKV_DATA_DIR is required (for example /var/lib/svmm/ekv)"
+    ]
+    |> Enum.filter(& &1)
+  end
+
+  defp valid_long_name?(nil), do: false
+
+  defp valid_long_name?(name),
+    do: Regex.match?(~r/^[A-Za-z0-9_]+@[A-Za-z0-9.-]*\.[A-Za-z0-9.-]+$/, to_string(name))
+
   @spec cookie(%{String.t() => String.t() | nil}) :: atom() | nil
   def cookie(config) do
     case config["ERLANG_COOKIE"] do
@@ -102,7 +177,7 @@ defmodule Svmm.Config do
   end
 
   @spec primary_address(%{String.t() => String.t() | nil}) :: String.t() | nil
-  def primary_address(config), do: config["DNS_CLUSTER_QUERY"]
+  def primary_address(config), do: config["DNS_CLUSTER_QUERY"] || config["SERVER_IP"]
 
   @spec ekv_data_dir(%{String.t() => String.t() | nil}) :: String.t()
   def ekv_data_dir(config) do

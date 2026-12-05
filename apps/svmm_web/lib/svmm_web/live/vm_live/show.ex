@@ -26,9 +26,16 @@ defmodule SvmmWeb.VmLive.Show do
   # How many past commands the page lists.
   @history 5
 
+  # What the NIC buttons send: the operation, and whether the link is up (for plug and unplug).
+  @nic_ops %{
+    "plug" => {:set_link, true},
+    "unplug" => {:set_link, false},
+    "remove" => {:remove, false}
+  }
+
   @impl true
   def mount(%{"agent_id" => agent_id, "uuid" => uuid}, _session, socket) do
-    case Inventory.get_vm(agent_id, uuid) do
+    case SvmmWeb.Scope.one(Inventory.get_vm(agent_id, uuid), socket.assigns.principal) do
       nil ->
         {:ok, socket |> put_flash(:error, "VM not found") |> push_navigate(to: ~p"/vms")}
 
@@ -38,6 +45,14 @@ defmodule SvmmWeb.VmLive.Show do
         {:ok,
          socket
          |> assign(agent_id: agent_id, uuid: uuid, page_title: "VM")
+         |> assign(:operate?, Svmm.Auth.Policy.allowed?(socket.assigns.principal, :operate))
+         |> assign(
+           :nic_form,
+           to_form(
+             %{"type" => "network", "source" => "default", "model" => "virtio", "mac" => ""},
+             as: :nic
+           )
+         )
          |> assign(console_session: nil, console_command: nil, console_kind: :vnc)
          |> assign(editing?: false, edit_form: nil, edit_command: nil, edit_error: nil)
          |> assign(
@@ -69,7 +84,7 @@ defmodule SvmmWeb.VmLive.Show do
 
   defp other_update(%{agent_id: agent_id, params: params} = record, socket) do
     if agent_id == socket.assigns.agent_id and Map.get(params, :vm_uuid) == socket.assigns.uuid do
-      {:noreply, socket |> load_commands() |> console_result(record)}
+      {:noreply, socket |> load_commands() |> console_result(record) |> nic_result(record)}
     else
       {:noreply, socket}
     end
@@ -121,6 +136,50 @@ defmodule SvmmWeb.VmLive.Show do
       edit_error: "The agent did not accept the XML: " <> (failure_text(record) || "no answer.")
     )
   end
+
+  defp nic_params(op, nic) do
+    %{
+      op: op,
+      mac: String.trim(nic["mac"] || ""),
+      new_mac: String.trim(nic["new_mac"] || ""),
+      type: nic["type"] || "",
+      source: String.trim(nic["source"] || ""),
+      model: nic["model"] || ""
+    }
+  end
+
+  # `mac` is the NIC the request is about (nil to add one): it must be one of the VM's.
+  defp submit_nic(socket, mac, params) do
+    %{agent_id: agent_id, uuid: uuid, vm: vm, devices: devices} = socket.assigns
+
+    with true <- vm.alive? and not socket.assigns.removed? and devices != :error,
+         true <- mac == nil or Enum.any?(devices.interfaces, &(&1.mac == mac)),
+         {:ok, _} <-
+           SvmmScheduler.submit(
+             :change_interface,
+             Map.merge(%{agent_id: agent_id, vm_uuid: uuid}, params)
+           ) do
+      {:noreply, socket}
+    else
+      {:error, :invalid_params} ->
+        {:noreply,
+         put_flash(socket, :error, "The interface is not valid: check the MAC and the network.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, send_error("Interface change", reason))}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "That interface is not available.")}
+    end
+  end
+
+  defp nic_result(socket, %{action: :change_interface, status: :ok}),
+    do: put_flash(socket, :info, "Interface updated.")
+
+  defp nic_result(socket, %{action: :change_interface} = record),
+    do: put_flash(socket, :error, "Interface: " <> (failure_text(record) || "no answer."))
+
+  defp nic_result(socket, _record), do: socket
 
   # The eject button sends the drive and an empty path; the insert form sends them under "media".
   defp media_params(%{"media" => %{"target" => target, "path" => path}}),
@@ -194,6 +253,25 @@ defmodule SvmmWeb.VmLive.Show do
   # The hook reports that the noVNC connection ended (by either side).
   def handle_event("console_ended", _params, socket),
     do: {:noreply, assign(socket, console_session: nil, console_command: nil)}
+
+  # Plug, unplug and remove a NIC the page shows.
+  def handle_event("nic", %{"op" => op, "mac" => mac}, socket) do
+    case Map.fetch(@nic_ops, op) do
+      {:ok, {nic_op, link_up}} ->
+        submit_nic(socket, mac, %{op: nic_op, mac: mac, link_up: link_up})
+
+      :error ->
+        {:noreply, put_flash(socket, :error, "That interface action is not available.")}
+    end
+  end
+
+  def handle_event("nic_add", %{"nic" => nic}, socket) do
+    submit_nic(socket, nil, nic_params(:add, nic))
+  end
+
+  def handle_event("nic_edit", %{"nic" => %{"mac" => mac} = nic}, socket) do
+    submit_nic(socket, mac, nic_params(:edit, nic))
+  end
 
   def handle_event("change_media", params, socket) do
     %{agent_id: agent_id, uuid: uuid, vm: vm, devices: devices} = socket.assigns
@@ -439,7 +517,7 @@ defmodule SvmmWeb.VmLive.Show do
       <.page_header title={@vm.name} subtitle={@vm.uuid}>
         <:actions>
           <div id="vm-actions" class="flex flex-wrap items-center gap-2">
-            <%= for {name, _action, _params, label} <- @actions, name in allowed(@vm.effective_state), @vm.alive? do %>
+            <%= for {name, _action, _params, label} <- @actions, name in allowed(@vm.effective_state), @vm.alive?, @operate? do %>
               <button
                 type="button"
                 id={"vm-action-#{name}"}
@@ -495,7 +573,7 @@ defmodule SvmmWeb.VmLive.Show do
               Serial
             </button>
             <button
-              :if={@vm.alive?}
+              :if={@vm.alive? and @operate?}
               type="button"
               id="vm-action-delete"
               phx-click="ask_delete"
@@ -760,7 +838,7 @@ defmodule SvmmWeb.VmLive.Show do
                 <span :if={drive.source == ""} class="ml-2 text-base-content/60">empty</span>
               </span>
               <button
-                :if={drive.source != "" and @vm.alive?}
+                :if={drive.source != "" and @vm.alive? and @operate?}
                 type="button"
                 id={"cdrom-#{media_id(drive.target)}-eject"}
                 phx-click="change_media"
@@ -772,7 +850,7 @@ defmodule SvmmWeb.VmLive.Show do
               </button>
             </div>
             <.form
-              :if={@vm.alive?}
+              :if={@vm.alive? and @operate?}
               for={to_form(%{"target" => drive.target, "path" => ""}, as: :media)}
               id={"cdrom-#{media_id(drive.target)}-form"}
               phx-submit="change_media"
@@ -816,6 +894,8 @@ defmodule SvmmWeb.VmLive.Show do
           :if={@devices != :error}
           id="vm-interfaces"
           interfaces={@devices.interfaces}
+          manage={@vm.alive? and not @removed? and @operate?}
+          add_form={@nic_form}
         />
       </section>
 
@@ -870,7 +950,7 @@ defmodule SvmmWeb.VmLive.Show do
           <div class="flex items-center gap-3 text-xs text-base-content/60">
             <span id="xml-updated">updated {Format.ago(@vm.updated_at, @now)}</span>
             <button
-              :if={@vm.alive? and !@editing?}
+              :if={@vm.alive? and @operate? and !@editing?}
               type="button"
               id="edit-xml"
               phx-click="edit_xml"

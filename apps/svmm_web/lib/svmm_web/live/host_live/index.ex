@@ -12,7 +12,10 @@ defmodule SvmmWeb.HostLive.Index do
      socket
      |> assign(:page_title, "Hosts")
      |> assign(:filters, Query.host_filters(%{}))
-     |> assign(:clusters, Inventory.list_clusters())
+     |> assign(
+       :clusters,
+       Inventory.list_clusters() |> SvmmWeb.Scope.clusters(socket.assigns.principal)
+     )
      |> assign(:now, DateTime.utc_now())
      |> assign(:total, 0)
      |> assign(:hostless, [])
@@ -38,15 +41,19 @@ defmodule SvmmWeb.HostLive.Index do
 
   defp load(socket) do
     now = DateTime.utc_now()
-    all = Inventory.list_hosts(now)
+    principal = socket.assigns.principal
+    all = Inventory.list_hosts(now) |> SvmmWeb.Scope.hosts(principal)
 
     hosts = Query.hosts(all, socket.assigns.filters)
 
     socket
     |> assign(:now, now)
-    |> assign(:clusters, Inventory.list_clusters())
+    |> assign(:clusters, Inventory.list_clusters() |> SvmmWeb.Scope.clusters(principal))
     |> assign(:total, length(all))
-    |> assign(:hostless, Inventory.list_connections([host: :none], now))
+    |> assign(
+      :hostless,
+      Inventory.list_connections([host: :none], now) |> SvmmWeb.Scope.connections(principal, all)
+    )
     |> assign(:shown, length(hosts))
     |> stream(:hosts, hosts, reset: true)
   end

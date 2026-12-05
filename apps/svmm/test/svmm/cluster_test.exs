@@ -93,6 +93,9 @@ defmodule Svmm.ClusterTest do
 
       assert EKV in child_modules
       refute DurableServer.Supervisor in child_modules
+      refute Svmm.Agents.Registry in child_modules
+      refute Svmm.Console in child_modules
+      refute Phoenix.PubSub in child_modules
     end
 
     test "EKV overrides reach the EKV child for both roles" do

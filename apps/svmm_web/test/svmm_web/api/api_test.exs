@@ -85,6 +85,7 @@ defmodule SvmmWeb.APITest do
       "<domain><name>vm-#{tag}</name><uuid>#{uuid}</uuid><devices>" <>
         "<disk type='file' device='disk'><source file='/images/#{tag}.qcow2'/><target dev='vda'/></disk>" <>
         "<disk type='file' device='cdrom'><source file='/isos/x.iso'/><target dev='sda'/></disk>" <>
+        "<interface type='network'><mac address='52:54:00:00:00:01'/><source network='default'/><model type='virtio'/></interface>" <>
         "</devices></domain>"
 
     send_event(agent, :vm, %{
@@ -95,6 +96,20 @@ defmodule SvmmWeb.APITest do
       vcpus: 1,
       memory_bytes: 1024,
       xml: xml
+    })
+
+    send_event(agent, :host_resources, %{
+      networks: [%{name: "lab", uuid: "n-lab", active: false, persistent: true, bridge: "virbr9"}],
+      pools: [
+        %{
+          name: "images",
+          uuid: "p-#{tag}",
+          active: true,
+          persistent: true,
+          type: "dir",
+          path: "/srv/images"
+        }
+      ]
     })
 
     %{agent: agent, uuid: uuid, host: host, name: "vm-#{tag}"}
@@ -298,6 +313,133 @@ defmodule SvmmWeb.APITest do
 
       assert call(conn, :put, String.replace(path, "sda", "nope"), secret, %{"path" => ""}).status ==
                404
+    end
+
+    test "NICs: add, edit, plug, remove, scoped and checked", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      base = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/interfaces"
+      mac = "52:54:00:00:00:01"
+
+      body = json_response(call(conn, :get, base, secret), 200)
+      assert [%{"mac" => ^mac, "type" => "network", "model" => "virtio"}] = body["interfaces"]
+
+      assert call(conn, :post, base, secret, %{"type" => "bridge", "source" => "br0"}).status ==
+               202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :change_interface,
+                        params: %{op: :add, type: "bridge", source: "br0"}
+                      }}
+
+      assert call(conn, :patch, base <> "/" <> mac, secret, %{
+               "type" => "network",
+               "source" => "lab"
+             }).status ==
+               202
+
+      assert_receive {:sent, _, %{params: %{op: :edit, mac: ^mac, source: "lab"}}}
+
+      assert call(conn, :put, base <> "/" <> mac <> "/link", secret, %{"up" => false}).status ==
+               202
+
+      assert_receive {:sent, _, %{params: %{op: :set_link, link_up: false}}}
+
+      assert call(conn, :put, base <> "/" <> mac <> "/link", secret, %{"up" => "no"}).status ==
+               422
+
+      assert call(conn, :delete, base <> "/" <> mac, secret).status == 202
+      assert_receive {:sent, _, %{params: %{op: :remove, mac: ^mac}}}
+
+      # A NIC the VM does not have, bad values, another cluster, and a viewer.
+      assert call(conn, :delete, base <> "/52:54:00:99:99:99", secret).status == 404
+      assert call(conn, :post, base, secret, %{"type" => "tap"}).status == 422
+
+      other = "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}/interfaces"
+      assert call(conn, :get, other, secret).status == 404
+      assert call(conn, :post, other, secret, %{"type" => "user"}).status == 404
+
+      assert call(conn, :get, base, token(u, "viewer")).status == 200
+      assert call(conn, :post, base, token(u, "viewer"), %{"type" => "user"}).status == 403
+      refute_receive {:sent, _, _}
+    end
+
+    test "virtual networks: create and act, scoped and checked", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      agent = ctx.vm_a.agent
+      base = "/api/v1/connections/#{agent}/networks"
+
+      body = %{"name" => "isol", "mode" => "isolated", "address" => "10.9.0.1/24", "dhcp" => true}
+      assert call(conn, :post, base, secret, body).status == 202
+
+      assert_receive {:sent, ^agent,
+                      %{
+                        action: :create_network,
+                        params: %{mode: :isolated, dhcp: true, start: false}
+                      }}
+
+      assert call(conn, :post, base, secret, %{body | "mode" => "tunnel"}).status == 422
+      assert call(conn, :post, base, secret, %{body | "name" => "a b"}).status == 422
+
+      assert call(conn, :post, base <> "/lab/actions/start", secret).status == 202
+
+      assert_receive {:sent, ^agent,
+                      %{action: :network_action, params: %{name: "lab", op: :start}}}
+
+      assert call(conn, :post, base <> "/lab/actions/explode", secret).status == 422
+      assert call(conn, :post, base <> "/nope/actions/start", secret).status == 404
+
+      other = "/api/v1/connections/#{ctx.vm_b.agent}/networks"
+      assert call(conn, :post, other, secret, body).status == 404
+      assert call(conn, :post, base, token(u, "viewer"), body).status == 403
+      refute_receive {:sent, _, _}
+    end
+
+    test "storage pools: create and act, scoped and checked", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      agent = ctx.vm_a.agent
+      base = "/api/v1/connections/#{agent}/pools"
+
+      body = %{
+        "name" => "share",
+        "type" => "netfs",
+        "target_path" => "/mnt/share",
+        "source_host" => "nas",
+        "source_dir" => "/e",
+        "start" => true
+      }
+
+      assert call(conn, :post, base, secret, body).status == 202
+
+      assert_receive {:sent, ^agent,
+                      %{
+                        action: :create_pool,
+                        params: %{type: :netfs, source_host: "nas", start: true, autostart: false}
+                      }}
+
+      assert call(conn, :post, base, secret, %{body | "type" => "lvm"}).status == 422
+      assert call(conn, :post, base, secret, %{body | "target_path" => "rel"}).status == 422
+
+      assert call(conn, :post, base <> "/images/actions/delete", secret, %{
+               "delete_volumes" => true
+             }).status ==
+               202
+
+      assert_receive {:sent, ^agent,
+                      %{
+                        action: :pool_action,
+                        params: %{name: "images", op: :delete, delete_volumes: true}
+                      }}
+
+      assert call(conn, :post, base <> "/images/actions/refresh", secret).status == 202
+      assert_receive {:sent, ^agent, %{params: %{op: :refresh, delete_volumes: false}}}
+      assert call(conn, :post, base <> "/images/actions/explode", secret).status == 422
+      assert call(conn, :post, base <> "/nope/actions/start", secret).status == 404
+
+      other = "/api/v1/connections/#{ctx.vm_b.agent}/pools"
+      assert call(conn, :post, other, secret, body).status == 404
+      assert call(conn, :post, base, token(u, "viewer"), body).status == 403
+      refute_receive {:sent, _, _}
     end
 
     test "an admin edits the XML, with the same checks as the UI",

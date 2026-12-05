@@ -32,6 +32,25 @@ defmodule SvmmWeb.HostLive.Show do
     "start" => "true"
   }
   @network_actions [:create_network, :network_action]
+  @pool_actions [:create_pool, :pool_action]
+  @pool_ops %{
+    "start" => :start,
+    "stop" => :stop,
+    "delete" => :delete,
+    "autostart_on" => :autostart_on,
+    "autostart_off" => :autostart_off,
+    "refresh" => :refresh
+  }
+  @pool_types %{"dir" => :dir, "netfs" => :netfs}
+  @pool_defaults %{
+    "name" => "",
+    "type" => "dir",
+    "target_path" => "",
+    "source_host" => "",
+    "source_dir" => "",
+    "autostart" => "true",
+    "start" => "true"
+  }
   @volume_actions [:list_volumes, :delete_volume]
   @vm_actions %{
     "start" => {:start_vm, %{}, "Start"},
@@ -40,7 +59,7 @@ defmodule SvmmWeb.HostLive.Show do
 
   @impl true
   def mount(%{"uuid" => uuid}, _session, socket) do
-    case Inventory.get_host(uuid) do
+    case SvmmWeb.Scope.one(Inventory.get_host(uuid), socket.assigns.principal) do
       nil ->
         {:ok, socket |> put_flash(:error, "Host not found") |> push_navigate(to: ~p"/hosts")}
 
@@ -52,6 +71,8 @@ defmodule SvmmWeb.HostLive.Show do
          |> assign(:uuid, uuid)
          |> assign(:page_title, "Host")
          |> assign(:network_form, to_form(@network_defaults, as: :network))
+         |> assign(:operate?, Svmm.Auth.Policy.allowed?(socket.assigns.principal, :operate))
+         |> assign(:pool_form, to_form(@pool_defaults, as: :pool))
          |> load()}
     end
   end
@@ -66,6 +87,16 @@ defmodule SvmmWeb.HostLive.Show do
       {:noreply, network_flash(socket, record)}
     else
       {:noreply, socket}
+    end
+  end
+
+  # What the agent answered to a pool command asked from this page.
+  def handle_info({:command_updated, %{action: action, status: status} = record}, socket)
+      when action in @pool_actions and status != :pending do
+    cond do
+      not own_connection?(socket, record.agent_id) -> {:noreply, socket}
+      status == :ok -> {:noreply, put_flash(socket, :info, "Storage pool updated.")}
+      true -> {:noreply, put_flash(socket, :error, "Storage pool: " <> failure_text(record))}
     end
   end
 
@@ -117,6 +148,45 @@ defmodule SvmmWeb.HostLive.Show do
       submit_network(socket, :network_action, %{agent_id: agent, name: name, op: op})
     else
       _ -> {:noreply, put_flash(socket, :error, "That network action is not available.")}
+    end
+  end
+
+  def handle_event("pool", %{"agent" => agent, "name" => name, "op" => op} = params, socket) do
+    with true <- manageable?(socket, agent),
+         true <- pool_known?(socket, agent, name),
+         {:ok, op} <- Map.fetch(@pool_ops, op) do
+      submit_network(socket, :pool_action, %{
+        agent_id: agent,
+        name: name,
+        op: op,
+        delete_volumes: op == :delete and params["volumes"] == "true"
+      })
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That storage pool action is not available.")}
+    end
+  end
+
+  def handle_event("create_pool", %{"pool" => params}, socket) do
+    agent = params["agent"]
+
+    with true <- manageable?(socket, agent),
+         {:ok, type} <- Map.fetch(@pool_types, params["type"]) do
+      submit_network(
+        assign(socket, :pool_form, to_form(Map.delete(params, "agent"), as: :pool)),
+        :create_pool,
+        %{
+          agent_id: agent,
+          name: String.trim(params["name"] || ""),
+          type: type,
+          target_path: String.trim(params["target_path"] || ""),
+          source_host: String.trim(params["source_host"] || ""),
+          source_dir: String.trim(params["source_dir"] || ""),
+          autostart: params["autostart"] == "true",
+          start: params["start"] == "true"
+        }
+      )
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That storage pool action is not available.")}
     end
   end
 
@@ -336,7 +406,10 @@ defmodule SvmmWeb.HostLive.Show do
         |> assign(:now, now)
         |> assign(:host, host)
         |> assign(:vms, vms)
-        |> assign(:clusters, Inventory.list_clusters())
+        |> assign(
+          :clusters,
+          Inventory.list_clusters() |> SvmmWeb.Scope.clusters(socket.assigns.principal)
+        )
         |> assign(:page_title, Format.host_name(host))
     end
   end
@@ -368,7 +441,7 @@ defmodule SvmmWeb.HostLive.Show do
         <.page_header title={Format.host_name(@host)} subtitle={@host.uuid}>
           <:actions>
             <.link
-              :if={@host.alive?}
+              :if={@host.alive? and @operate?}
               navigate={~p"/vms/new?host=#{@host.uuid}"}
               id="create-vm-link"
               class="rounded-md border border-primary px-3 py-1.5 text-sm text-primary hover:bg-primary/10"
@@ -432,7 +505,7 @@ defmodule SvmmWeb.HostLive.Show do
                   <div class="flex justify-end gap-1">
                     <button
                       :for={name <- vm_actions_for(vm)}
-                      :if={vm.alive?}
+                      :if={@operate? and vm.alive?}
                       type="button"
                       id={"vm-#{vm.agent_id}-#{vm.uuid}-#{name}"}
                       phx-click="vm_action"
@@ -493,7 +566,9 @@ defmodule SvmmWeb.HostLive.Show do
             <div class="flex items-center justify-between px-4 py-2">
               <dt class="text-base-content/60">Cluster</dt>
               <dd>
-                <form id="assign-form" phx-change="assign">
+                <span :if={@principal.role != "admin"} id="host-cluster">{@host.cluster_name ||
+                  "Unassigned"}</span>
+                <form :if={@principal.role == "admin"} id="assign-form" phx-change="assign">
                   <select
                     name="cluster_id"
                     id="assign-cluster"
@@ -692,11 +767,11 @@ defmodule SvmmWeb.HostLive.Show do
             <.networks_table
               id={"networks-#{conn.agent_id}"}
               networks={conn.resources.networks}
-              agent_id={if manage?(conn), do: conn.agent_id}
+              agent_id={if @operate? and manage?(conn), do: conn.agent_id}
               users={network_users(@vms, conn)}
             />
             <.network_form
-              :if={manage?(conn)}
+              :if={@operate? and manage?(conn)}
               id={"network-create-#{conn.agent_id}"}
               agent_id={conn.agent_id}
               form={@network_form}
@@ -730,10 +805,19 @@ defmodule SvmmWeb.HostLive.Show do
               id={"pools-#{conn.agent_id}"}
               pools={conn.resources.pools}
               users={pool_users(@vms, conn)}
-              agent_id={if conn.alive? and conn.libvirt_status == :ok, do: conn.agent_id}
+              manage={@operate? and manage?(conn)}
+              agent_id={
+                if @operate? and conn.alive? and conn.libvirt_status == :ok, do: conn.agent_id
+              }
               volumes={volume_reports(conn)}
               volume_users={volume_users(@vms, conn)}
               now={@now}
+            />
+            <.pool_form
+              :if={@operate? and manage?(conn)}
+              id={"pool-create-#{conn.agent_id}"}
+              agent_id={conn.agent_id}
+              form={@pool_form}
             />
           </div>
         </details>
