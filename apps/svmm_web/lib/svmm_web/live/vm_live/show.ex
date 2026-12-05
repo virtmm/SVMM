@@ -500,6 +500,10 @@ defmodule SvmmWeb.VmLive.Show do
         |> assign(:vm, vm)
         |> assign(:removed?, false)
         |> assign(:devices, devices(vm.xml))
+        |> assign(
+          :addresses,
+          Svmm.Agents.VmAddresses.get(socket.assigns.agent_id, socket.assigns.uuid, now)
+        )
         |> assign(:vnc_exposed, Svmm.VmDevices.vnc_exposed(vm.xml))
         |> assign(:iso_images, iso_images(vm))
         |> assign(:page_title, vm.name)
@@ -907,6 +911,7 @@ defmodule SvmmWeb.VmLive.Show do
           :if={@devices != :error}
           id="vm-interfaces"
           interfaces={@devices.interfaces}
+          addresses={@addresses}
           manage={@vm.alive? and not @removed? and @operate?}
           add_form={@nic_form}
         />

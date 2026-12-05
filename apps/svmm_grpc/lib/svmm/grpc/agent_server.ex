@@ -161,6 +161,9 @@ defmodule Svmm.Grpc.AgentServer do
       type == Events.type_host_resources() ->
         ev |> Events.parse_host_resources() |> wrap(:host_resources)
 
+      type == Events.type_vm_addresses() ->
+        ev |> Events.parse_vm_addresses() |> wrap(:vm_addresses)
+
       type == Events.type_pool_volumes() ->
         ev |> Events.parse_pool_volumes() |> wrap(:pool_volumes)
 

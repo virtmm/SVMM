@@ -17,7 +17,7 @@ defmodule Svmm.Grpc.Payload do
     PoolVolumes
   }
 
-  alias Svmm.Agent.V1.{Registration, Vm, VmSyncComplete, VmUsage}
+  alias Svmm.Agent.V1.{Registration, Vm, VmAddresses, VmSyncComplete, VmUsage}
 
   @spec from_proto(atom(), struct()) :: map()
   def from_proto(:heartbeat, %Heartbeat{} = hb),
@@ -55,10 +55,21 @@ defmodule Svmm.Grpc.Payload do
   def from_proto(:vm_usage, %VmUsage{samples: samples}),
     do: %{samples: Enum.map(samples, &usage_sample/1)}
 
+  def from_proto(:vm_addresses, %VmAddresses{vms: vms}) do
+    %{
+      vms:
+        Enum.map(vms, fn vm ->
+          %{vm_uuid: vm.vm_uuid, interfaces: Enum.map(vm.interfaces, &guest_interface/1)}
+        end)
+    }
+  end
+
   def from_proto(:host_resources, %HostResources{} = res) do
     %{
       networks: Enum.map(res.networks, &network/1),
-      pools: Enum.map(res.pools, &pool/1)
+      pools: Enum.map(res.pools, &pool/1),
+      devices: Enum.map(res.devices, &node_device/1),
+      interfaces: Enum.map(res.interfaces, &host_interface/1)
     }
   end
 
@@ -87,6 +98,47 @@ defmodule Svmm.Grpc.Payload do
       error_code: error_code(result.error_code),
       message: result.message,
       data: result.data
+    }
+  end
+
+  defp guest_interface(%VmAddresses.Interface{} = i) do
+    %{
+      name: i.name,
+      mac: i.mac,
+      addresses:
+        Enum.map(i.addresses, fn a ->
+          %{ip: a.ip, prefix: a.prefix, family: a.family, source: a.source}
+        end)
+    }
+  end
+
+  defp node_device(%HostResources.NodeDevice{} = d) do
+    %{
+      name: d.name,
+      type: d.type,
+      address: d.address,
+      vendor_id: d.vendor_id,
+      product_id: d.product_id,
+      vendor: d.vendor,
+      product: d.product,
+      class: d.class,
+      iommu_group: d.iommu_group,
+      driver: d.driver,
+      numa_node: d.numa_node
+    }
+  end
+
+  defp host_interface(%HostResources.HostInterface{} = i) do
+    %{
+      name: i.name,
+      kind: i.kind,
+      mac: i.mac,
+      mtu: i.mtu,
+      link_up: i.link_up,
+      speed_mbps: i.speed_mbps,
+      addresses: i.addresses,
+      master: i.master,
+      driver: i.driver
     }
   end
 

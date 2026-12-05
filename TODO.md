@@ -103,7 +103,10 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Host cordon and drain
 - [ ] `migrate_vm` action and host compatibility checks (CPU model, networks, pools, storage)
 - [ ] Fencing (IPMI/Redfish) for safe failover of workloads with shared disks
-- [ ] Host topology report: NUMA nodes, CPUs and memory per node, huge pages, host PCI devices with IOMMU group and driver (`node_device.v1`)
+- [ ] Host topology report: NUMA nodes, CPUs and memory per node, huge pages free
+- [x] Host PCI devices with IOMMU group, driver and NUMA node, and the host's own network interfaces (physical, bridge, bond, VLAN) in `host_resources`; shown on the host page
+- [x] VM IP discovery from the guest agent, DHCP leases and the ARP table (`vm_addresses`), shown on the VM page and in the REST API
+- [ ] Mark a PCI device not assignable when the host uses it (display GPU, busy IOMMU group)
 - [x] Host identity for placement: CPU generation (`HostHardware.cpu_generation`), OS release (`OperatingSystem.id`, `version_id`) and the active TuneD profile (`HostCapabilities.tuned_profile`) are reported and shown on the host page
 - [ ] Use them: refuse a live migration to an older CPU generation, and gate the SAP profile on a TuneD profile such as `sap-hana` or `virtual-host`
 - [ ] Capability gates: IOMMU enabled, VFIO available, huge pages configured; none of passthrough or privileged pinning on session-only hosts

@@ -151,6 +151,54 @@ defmodule SvmmWeb.ResourcesLiveTest do
     assert has_element?(view, "#vm-interfaces-0", "52:54:00:aa:bb:cc")
   end
 
+  test "the VM page shows the IP addresses found for its NIC, with their source",
+       %{conn: conn} = ctx do
+    Ingress.handle(%Event{
+      kind: :vm,
+      agent_id: ctx.agent,
+      received_at: DateTime.utc_now(),
+      payload: %{
+        change: :added,
+        uuid: ctx.uuid,
+        name: "vm-one",
+        state: :running,
+        vcpus: 1,
+        memory_bytes: 1024,
+        xml:
+          "<domain type='kvm'><name>vm-one</name><devices><interface type='network'><mac address='52:54:00:aa:bb:cc'/><source network='default'/></interface></devices></domain>"
+      }
+    })
+
+    Ingress.handle(%Event{
+      kind: :vm_addresses,
+      agent_id: ctx.agent,
+      received_at: DateTime.utc_now(),
+      payload: %{
+        vms: [
+          %{
+            vm_uuid: ctx.uuid,
+            interfaces: [
+              %{
+                name: "eth0",
+                mac: "52:54:00:AA:BB:CC",
+                addresses: [
+                  %{ip: "192.168.122.45", prefix: 24, family: "ipv4", source: "lease"},
+                  %{ip: "192.168.122.46", prefix: 0, family: "ipv4", source: "arp"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    })
+
+    {:ok, view, _} = live(conn, ~p"/vms/#{ctx.agent}/#{ctx.uuid}")
+    assert has_element?(view, "#vm-interfaces-0-ips", "192.168.122.45/24")
+    assert has_element?(view, "#vm-interfaces-0-ips", "DHCP lease")
+    assert has_element?(view, "#vm-interfaces-0-ips", "192.168.122.46")
+    assert has_element?(view, "#vm-interfaces-0-ips", "ARP")
+  end
+
   test "a VM whose XML cannot be read says so", %{conn: conn} = ctx do
     register(ctx.agent, ctx.host)
 

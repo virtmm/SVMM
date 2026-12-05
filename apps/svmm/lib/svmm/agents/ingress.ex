@@ -21,8 +21,10 @@ defmodule Svmm.Agents.Ingress do
     * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
       memory_bytes, xml, observed_at}`
     * `:vm_sync_complete` - `%{vm_uuids: [String.t()]}`
-    * `:host_resources` - `%{networks: [map()], pools: [map()]}`, the connection's virtual networks and
-      storage pools; kept in `Svmm.Agents.HostResources`
+    * `:host_resources` - `%{networks: [map()], pools: [map()], devices: [map()], interfaces: [map()]}`, the
+      connection's virtual networks and storage pools, the host's PCI devices and its own network interfaces; kept in `Svmm.Agents.HostResources`
+    * `:vm_addresses` - `%{vms: [%{vm_uuid, interfaces: [%{name, mac, addresses: [%{ip, prefix, family,
+      source: "agent" | "lease" | "arp"}]}]}]}`, the IPs of the running VMs; kept in `Svmm.Agents.VmAddresses`
     * `:vm_usage` - `%{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes,
       memory_used_bytes (nil when unknown)}]}`, one per running VM; kept in `Svmm.Agents.VmUsage`
     * `:command_result` - `%{command_id, status: :ok | :error, error_code, message, data}`;
@@ -36,6 +38,7 @@ defmodule Svmm.Agents.Ingress do
     HostResources,
     PoolVolumes,
     Registry,
+    VmAddresses,
     VmStates,
     VmUsage
   }
@@ -58,6 +61,7 @@ defmodule Svmm.Agents.Ingress do
               :vm_sync_complete,
               :vm_usage,
               :host_resources,
+              :vm_addresses,
               :pool_volumes,
               :command_result
             ],
@@ -106,6 +110,9 @@ defmodule Svmm.Agents.Ingress do
 
   defp store(%Event{kind: :host_resources, payload: payload} = ev, now),
     do: HostResources.put(ev.agent_id, payload, now)
+
+  defp store(%Event{kind: :vm_addresses, payload: payload} = ev, now),
+    do: VmAddresses.put(ev.agent_id, payload, now)
 
   defp store(%Event{kind: :pool_volumes, payload: payload} = ev, now),
     do: PoolVolumes.put(ev.agent_id, payload, now)

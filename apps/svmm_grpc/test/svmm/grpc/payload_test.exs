@@ -5,6 +5,8 @@ defmodule Svmm.Grpc.PayloadTest do
     Heartbeat,
     HostCapabilities,
     HostHardware,
+    HostResources,
+    VmAddresses,
     NetworkInterface,
     OperatingSystem,
     Registration,
@@ -43,6 +45,50 @@ defmodule Svmm.Grpc.PayloadTest do
                nics: [%{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
              }
            } = Payload.from_proto(:registration, reg)
+  end
+
+  test "vm_addresses and the host devices and interfaces are mapped" do
+    addr = %VmAddresses{
+      vms: [
+        %VmAddresses.Vm{
+          vm_uuid: "u",
+          interfaces: [
+            %VmAddresses.Interface{
+              name: "eth0",
+              mac: "52:54:00:00:00:01",
+              addresses: [
+                %VmAddresses.Address{ip: "10.0.0.5", prefix: 24, family: "ipv4", source: "lease"}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+
+    assert %{
+             vms: [
+               %{
+                 vm_uuid: "u",
+                 interfaces: [
+                   %{mac: "52:54:00:00:00:01", addresses: [%{ip: "10.0.0.5", source: "lease"}]}
+                 ]
+               }
+             ]
+           } = Payload.from_proto(:vm_addresses, addr)
+
+    res = %HostResources{
+      devices: [
+        %HostResources.NodeDevice{address: "0000:01:00.0", iommu_group: 14, driver: "vfio-pci"}
+      ],
+      interfaces: [
+        %HostResources.HostInterface{name: "br0", kind: "bridge", addresses: ["10.0.0.2/24"]}
+      ]
+    }
+
+    assert %{
+             devices: [%{address: "0000:01:00.0", iommu_group: 14, driver: "vfio-pci"}],
+             interfaces: [%{name: "br0", kind: "bridge", addresses: ["10.0.0.2/24"]}]
+           } = Payload.from_proto(:host_resources, res)
   end
 
   test "registration carries the host capabilities inside the host" do

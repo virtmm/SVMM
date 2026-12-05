@@ -59,6 +59,8 @@ defmodule SvmmWeb.API.Serializer do
       connection_type: v.connection_type,
       host_alive: v.alive?,
       usage: v.usage,
+      # IP addresses found by the guest agent, DHCP lease or ARP; [] when none are known.
+      addresses: Svmm.Agents.VmAddresses.get(v.agent_id, v.uuid),
       updated_at: v.updated_at
     }
 

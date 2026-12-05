@@ -409,7 +409,7 @@ defmodule SvmmWeb.ResourceComponents do
             id={"#{@id}-#{pool.name}-detail"}
             class="hidden bg-base-200/30"
           >
-            <td colspan="7" class="px-4 py-3">
+            <td colspan="8" class="px-4 py-3">
               <div
                 :if={@manage and @agent_id}
                 id={"#{@id}-#{dom_name(pool.name)}-actions"}
@@ -666,6 +666,8 @@ defmodule SvmmWeb.ResourceComponents do
   # followed by the add form (event "nic_add"). The VM page sets it for a VM whose host is up.
   attr :manage, :boolean, default: false
   attr :add_form, :any, default: nil, doc: "a `to_form/2` of the NIC params, named `nic`"
+  # The IP addresses found for the VM (`Svmm.Agents.VmAddresses.get/3`), shown by MAC.
+  attr :addresses, :list, default: []
 
   def interfaces_table(assigns) do
     ~H"""
@@ -679,6 +681,7 @@ defmodule SvmmWeb.ResourceComponents do
             <th class="px-4 py-2">Model</th>
             <th class="px-4 py-2">MAC</th>
             <th class="px-4 py-2">Link</th>
+            <th class="px-4 py-2">IP address</th>
             <th class="px-4 py-2">Host device</th>
             <th :if={@manage} class="px-4 py-2"><span class="sr-only">Actions</span></th>
           </tr>
@@ -690,6 +693,9 @@ defmodule SvmmWeb.ResourceComponents do
               <td class="px-4 py-2">{blank(nic.source)}</td>
               <td class="px-4 py-2">{blank(nic.model)}</td>
               <td class="px-4 py-2 font-mono text-xs">{blank(nic.mac)}</td>
+              <td class="px-4 py-2 text-xs" id={"#{@id}-#{i}-ips"}>
+                <.guest_addresses addresses={addresses_of(@addresses, nic.mac)} />
+              </td>
               <td class="px-4 py-2">{if nic.link == "down", do: "unplugged", else: "plugged"}</td>
               <td class="px-4 py-2 font-mono text-xs">{blank(nic.target)}</td>
               <td :if={@manage} class="px-4 py-2">
@@ -863,6 +869,145 @@ defmodule SvmmWeb.ResourceComponents do
         </option>
       </select>
     </label>
+    """
+  end
+
+  # The addresses of the interface with this MAC.
+  defp addresses_of(interfaces, mac) when is_binary(mac) do
+    mac = String.downcase(mac)
+
+    Enum.flat_map(interfaces, fn i ->
+      if String.downcase(i.mac) == mac, do: i.addresses, else: []
+    end)
+  end
+
+  defp addresses_of(_interfaces, _mac), do: []
+
+  attr :addresses, :list, required: true
+
+  defp guest_addresses(assigns) do
+    ~H"""
+    <span :if={@addresses == []} class="text-base-content/50">-</span>
+    <div :for={a <- @addresses} class="font-mono">
+      {a.ip}<span :if={a.prefix > 0}>/{a.prefix}</span>
+      <span
+        class="ml-1 font-sans text-base-content/50"
+        title={source_title(a.source)}
+      >
+        {source_label(a.source)}
+      </span>
+    </div>
+    """
+  end
+
+  defp source_label("agent"), do: "guest agent"
+  defp source_label("lease"), do: "DHCP lease"
+  defp source_label("arp"), do: "ARP"
+  defp source_label(other), do: other
+
+  defp source_title("agent"), do: "Reported by the guest agent inside the VM"
+  defp source_title("lease"), do: "From the DHCP lease of the libvirt network"
+  defp source_title("arp"), do: "Seen in the host's ARP table: no netmask known"
+  defp source_title(_), do: ""
+
+  attr :id, :string, required: true
+  attr :interfaces, :list, required: true
+
+  @doc "The network interfaces of the host itself: physical, bridge, bond, VLAN, virtual."
+  def host_interfaces_table(assigns) do
+    ~H"""
+    <.empty_state :if={@interfaces == []} id={"#{@id}-empty"} message="No interfaces reported." />
+    <div :if={@interfaces != []} class="overflow-x-auto rounded-xl border border-base-300">
+      <table class="w-full text-sm" id={@id}>
+        <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+          <tr>
+            <th class="px-4 py-2">Name</th>
+            <th class="px-4 py-2">Kind</th>
+            <th class="px-4 py-2">Link</th>
+            <th class="px-4 py-2">Speed</th>
+            <th class="px-4 py-2">MTU</th>
+            <th class="px-4 py-2">MAC</th>
+            <th class="px-4 py-2">Addresses</th>
+            <th class="px-4 py-2">Port of</th>
+            <th class="px-4 py-2">Driver</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-base-300">
+          <tr :for={i <- @interfaces} id={"#{@id}-#{dom_name(i.name)}"}>
+            <td class="px-4 py-2 font-medium">{i.name}</td>
+            <td class="px-4 py-2">{i.kind}</td>
+            <td class="px-4 py-2">
+              <span class={if i.link_up, do: "text-success", else: "text-base-content/50"}>
+                {if i.link_up, do: "up", else: "down"}
+              </span>
+            </td>
+            <td class="px-4 py-2">{speed(i.speed_mbps)}</td>
+            <td class="px-4 py-2">{blank(positive_or_nil(i.mtu))}</td>
+            <td class="px-4 py-2 font-mono text-xs">{blank(i.mac)}</td>
+            <td class="px-4 py-2 font-mono text-xs">
+              <span :if={i.addresses == []} class="text-base-content/50">-</span>
+              <div :for={a <- i.addresses}>{a}</div>
+            </td>
+            <td class="px-4 py-2">{blank(i.master)}</td>
+            <td class="px-4 py-2">{blank(i.driver)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    """
+  end
+
+  defp speed(mbps) when is_integer(mbps) and mbps >= 1000 and rem(mbps, 1000) == 0,
+    do: "#{div(mbps, 1000)} Gbit/s"
+
+  defp speed(mbps) when is_integer(mbps) and mbps > 0, do: "#{mbps} Mbit/s"
+  defp speed(_), do: "-"
+
+  defp positive_or_nil(n) when is_integer(n) and n > 0, do: n
+  defp positive_or_nil(_), do: nil
+
+  attr :id, :string, required: true
+  attr :devices, :list, required: true
+
+  @doc """
+  The PCI devices of the host, with the IOMMU group they must be assigned in and the driver
+  that holds them. A device is shown as taken by the host unless `vfio-pci` (or no driver)
+  has it.
+  """
+  def node_devices_table(assigns) do
+    ~H"""
+    <.empty_state :if={@devices == []} id={"#{@id}-empty"} message="No PCI devices reported." />
+    <div :if={@devices != []} class="overflow-x-auto rounded-xl border border-base-300">
+      <table class="w-full text-sm" id={@id}>
+        <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+          <tr>
+            <th class="px-4 py-2">Address</th>
+            <th class="px-4 py-2">Device</th>
+            <th class="px-4 py-2">Class</th>
+            <th class="px-4 py-2">IOMMU group</th>
+            <th class="px-4 py-2">NUMA</th>
+            <th class="px-4 py-2">Driver</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-base-300">
+          <tr :for={d <- @devices} id={"#{@id}-#{dom_name(d.address)}"}>
+            <td class="px-4 py-2 font-mono text-xs">{d.address}</td>
+            <td class="px-4 py-2">
+              {blank(d.product, d.product_id)}
+              <span class="block text-xs text-base-content/50">
+                {blank(d.vendor, d.vendor_id)} &middot; {d.vendor_id}:{d.product_id}
+              </span>
+            </td>
+            <td class="px-4 py-2 font-mono text-xs">{blank(d.class)}</td>
+            <td class="px-4 py-2">{if d.iommu_group >= 0, do: d.iommu_group, else: "-"}</td>
+            <td class="px-4 py-2">{if d.numa_node >= 0, do: d.numa_node, else: "-"}</td>
+            <td class="px-4 py-2">
+              <span class={if d.driver == "vfio-pci", do: "text-success"}>{blank(d.driver, "none")}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     """
   end
 

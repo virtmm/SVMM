@@ -15,16 +15,26 @@ defmodule Svmm.Agents.HostResources do
   @type t :: %{
           networks: [map()],
           pools: [map()],
+          devices: [map()],
+          interfaces: [map()],
           reported_at: DateTime.t()
         }
 
   @doc """
-  Stores a report: `%{networks: [map()], pools: [map()]}` (see
-  `Svmm.Grpc.Payload` for the fields).
+  Stores a report: `%{networks: [map()], pools: [map()]}`, and the host's `devices` (PCI) and its
+  own network `interfaces` when the agent sends them (see `Svmm.Grpc.Payload` for the fields).
   """
   @spec put(String.t(), map(), DateTime.t()) :: :ok
-  def put(agent_id, %{networks: networks, pools: pools}, now \\ DateTime.utc_now()) do
-    :ets.insert(@table, {agent_id, %{networks: networks, pools: pools, reported_at: now}})
+  def put(agent_id, %{networks: networks, pools: pools} = report, now \\ DateTime.utc_now()) do
+    entry = %{
+      networks: networks,
+      pools: pools,
+      devices: Map.get(report, :devices, []),
+      interfaces: Map.get(report, :interfaces, []),
+      reported_at: now
+    }
+
+    :ets.insert(@table, {agent_id, entry})
     :ok
   end
 

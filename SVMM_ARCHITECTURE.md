@@ -1762,8 +1762,12 @@ Needed from the host (agent reports, like `host_resources`):
 
 * NUMA topology (nodes, CPUs per node, memory per node, huge pages free).
 * Host devices (`virNodeDeviceList`: PCI address, vendor and product, class, IOMMU group, driver in use,
-  whether bound to `vfio-pci`), the planned `node_device.v1` event. A device being used by the host
-  itself (it is the display GPU, or its group has other busy devices) is reported as not assignable.
+  whether bound to `vfio-pci`). **Reported:** the PCI devices (`HostResources.devices`, from
+  `virConnectListAllNodeDevices`) and the host's own network interfaces (`HostResources.interfaces`, from
+  `/sys/class/net`: physical cards, bridges, bonds, VLANs, with link, speed, MTU, addresses, the bridge or bond
+  a port belongs to, and the driver; the taps and veth ports of VMs are left out). Both are shown on the host page.
+  Still to do: marking a device as not assignable when the host uses it (it is the display GPU, or its IOMMU
+  group has other busy devices), which needs the whole group.
 * Gates (`Svmm.Capabilities`): IOMMU enabled, VFIO available, huge pages configured.
 * Already reported in the registration: the **CPU generation** (`HostHardware.cpu_generation`, the host CPU model
   libvirt names, such as `Cascadelake-Server`: it decides which hosts a VM can live migrate between), the **OS
@@ -1873,6 +1877,17 @@ Every changing event is written to `Svmm.Audit` as `ui.<page>.<event>` (for exam
 - **`create_pool`, `pool_action`** (agent-pinned like the network commands): directory and NFS pools, start, stop, delete, autostart, refresh. Delete stops an active pool, optionally deletes its volumes, and is refused (`INVALID_STATE`) while a VM disk lies in the pool's directory or names the pool. A pool defined but not started is kept so the failure can be seen and fixed.
 - **Guest capabilities**: `HostCapabilities.guests` has one `DomainCapabilities` per guest architecture and machine type (aliases such as `pc`, `q35`, `virt`; their versioned targets are skipped) and `guest_machines` lists every machine type. `domain` stays the host's own architecture.
 - REST: `POST /connections/:agent/networks`, `POST /connections/:agent/networks/:network/actions/:op`, `POST /connections/:agent/pools`, `POST /connections/:agent/pools/:pool/actions/:op`, `GET|POST /vms/:agent/:uuid/interfaces`, `PATCH|DELETE .../interfaces/:mac`, `PUT .../interfaces/:mac/link`.
+
+### 21.20 Host devices, host interfaces and VM IP discovery
+
+- **Host PCI devices and host interfaces** travel in `host_resources` (new `devices` and `interfaces` lists, additive; an older agent sends neither and the lists are empty). The agent reads PCI devices from libvirt (`virConnectListAllNodeDevices`, PCI only) and interfaces from `/sys/class/net`. They belong to the machine, so the host page shows the report of the system connection (or the first connection that has one).
+- **VM IP addresses** are a separate event, `io.svmm.agent.vm_addresses.v1`, every 30 seconds, so a slow guest agent cannot delay usage or resources. For each running VM the agent asks libvirt (`virDomainInterfaceAddresses`) for three sources in order of trust, in parallel for up to 8 VMs:
+  1. **agent**: the guest agent inside the VM. It also sees addresses libvirt did not hand out (static IPs, bridged NICs). Needs `qemu-guest-agent` and its channel; without it the source is skipped.
+  2. **lease**: the DHCP lease of a libvirt network (the VM must be on such a network).
+  3. **arp**: the host's ARP table. Works for any VM that spoke lately, but gives no netmask.
+  An address that several sources report keeps the most trusted one. The guest's loopback is dropped. A VM with no address is left out.
+- The server keeps them in `Svmm.Agents.VmAddresses` (memory only, replaced by every report, ignored after 120 seconds without one). The VM page shows them next to each NIC (matched by MAC) with their source; the REST API has `addresses` on a VM and `devices` and `interfaces` under a connection's `resources`.
+- **Not done:** using the PCI devices to place passthrough VMs (§23.7), and discovering VM addresses on a host whose VMs are on a bridge with neither a guest agent nor traffic (nothing sees them).
 
 ### 21.17 Mutual TLS of the agent channel
 

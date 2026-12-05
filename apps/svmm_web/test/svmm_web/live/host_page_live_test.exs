@@ -120,6 +120,77 @@ defmodule SvmmWeb.HostPageLiveTest do
     assert has_element?(view, "#networks-#{ctx.agent}-default-detail")
   end
 
+  test "the host page lists the host's own interfaces and PCI devices", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+
+    send_event(ctx.agent, :host_resources, %{
+      networks: [],
+      pools: [],
+      devices: [
+        %{
+          name: "pci_0000_01_00_0",
+          type: "pci",
+          address: "0000:01:00.0",
+          vendor_id: "10de",
+          product_id: "2684",
+          vendor: "NVIDIA Corporation",
+          product: "AD102 [GeForce RTX 4090]",
+          class: "0x030000",
+          iommu_group: 14,
+          driver: "vfio-pci",
+          numa_node: 1
+        },
+        %{
+          name: "pci_0000_00_1f_3",
+          type: "pci",
+          address: "0000:00:1f.3",
+          vendor_id: "8086",
+          product_id: "1",
+          vendor: "",
+          product: "",
+          class: "0x040300",
+          iommu_group: -1,
+          numa_node: -1,
+          driver: ""
+        }
+      ],
+      interfaces: [
+        %{
+          name: "br0",
+          kind: "bridge",
+          mac: "aa:bb",
+          mtu: 1500,
+          link_up: true,
+          speed_mbps: 0,
+          addresses: ["10.0.0.2/24"],
+          master: "",
+          driver: ""
+        },
+        %{
+          name: "eno1",
+          kind: "physical",
+          mac: "aa:cc",
+          mtu: 1500,
+          link_up: true,
+          speed_mbps: 10_000,
+          addresses: [],
+          master: "br0",
+          driver: "ixgbe"
+        }
+      ]
+    })
+
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+    assert has_element?(view, "#devices-card #devices-count", "2")
+    assert has_element?(view, "#host-devices", "AD102 [GeForce RTX 4090]")
+    assert has_element?(view, "#host-devices", "vfio-pci")
+    assert has_element?(view, "#host-devices", "14")
+    assert has_element?(view, "#host-interfaces-card #host-interfaces-count", "2")
+    assert has_element?(view, "#host-interfaces-br0", "10.0.0.2/24")
+    assert has_element?(view, "#host-interfaces-eno1", "10 Gbit/s")
+    assert has_element?(view, "#host-interfaces-eno1", "ixgbe")
+  end
+
   test "details name the VMs that use a network and a pool", %{conn: conn} = ctx do
     setup_host(ctx, :running)
     {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")

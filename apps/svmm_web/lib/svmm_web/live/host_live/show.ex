@@ -832,6 +832,33 @@ defmodule SvmmWeb.HostLive.Show do
             />
           </div>
         </details>
+
+        <details
+          id="host-interfaces-card"
+          class="rounded-xl border border-base-300 p-4 lg:col-span-2"
+        >
+          <summary class="cursor-pointer text-sm font-semibold">
+            <span id="host-interfaces-count">{length(host_report(@host, :interfaces))}</span>
+            host network {if length(host_report(@host, :interfaces)) == 1,
+              do: "interface",
+              else: "interfaces"}
+            <span class="font-normal text-base-content/50">(bridges, bonds, VLANs, cards)</span>
+          </summary>
+          <div class="mt-3">
+            <.host_interfaces_table id="host-interfaces" interfaces={host_report(@host, :interfaces)} />
+          </div>
+        </details>
+
+        <details id="devices-card" class="rounded-xl border border-base-300 p-4 lg:col-span-2">
+          <summary class="cursor-pointer text-sm font-semibold">
+            <span id="devices-count">{length(host_report(@host, :devices))}</span>
+            PCI {if length(host_report(@host, :devices)) == 1, do: "device", else: "devices"}
+            <span class="font-normal text-base-content/50">(for passthrough)</span>
+          </summary>
+          <div class="mt-3">
+            <.node_devices_table id="host-devices" devices={host_report(@host, :devices)} />
+          </div>
+        </details>
       </div>
 
       <section class="mt-8">
@@ -910,6 +937,15 @@ defmodule SvmmWeb.HostLive.Show do
     host.connections
     |> Enum.filter(& &1.resources)
     |> Enum.sort_by(&{&1.connection_type != :system, &1.agent_id})
+  end
+
+  # The host's PCI devices and own interfaces belong to the machine, not to a libvirt connection:
+  # the system connection's report is used, or the first one that has any.
+  defp host_report(host, key) do
+    host
+    |> reporting()
+    |> Enum.map(&Map.get(&1.resources, key, []))
+    |> Enum.find([], &(&1 != []))
   end
 
   defp present(value) when value in [nil, ""], do: "unknown"
