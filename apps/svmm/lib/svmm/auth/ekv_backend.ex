@@ -49,22 +49,80 @@ defmodule Svmm.Auth.EKVBackend do
 
   def get_user(_), do: nil
 
-  @doc "Creates or replaces a user."
-  @spec put_user(String.t(), String.t(), [String.t()]) :: :ok | {:error, :invalid}
-  def put_user(username, password, roles \\ ["admin"])
+  @doc """
+  Creates or replaces a user. The clusters the user may see (`opts[:clusters]`, ids) are kept
+  from the existing user when not given; admins see every cluster whatever the list says.
+  """
+  @spec put_user(String.t(), String.t(), [String.t()], keyword()) :: :ok | {:error, :invalid}
+  def put_user(username, password, roles \\ ["admin"], opts \\ [])
 
-  def put_user(username, password, roles)
+  def put_user(username, password, roles, opts)
       when is_binary(username) and is_binary(password) and password != "" and username != "" do
+    existing = EKV.get(@ekv, @prefix <> username)
+
     user = %{
       password_hash: hash(password),
       roles: roles,
-      created_at: DateTime.utc_now()
+      clusters: Keyword.get(opts, :clusters, (existing && existing[:clusters]) || []),
+      created_at: (existing && existing.created_at) || DateTime.utc_now()
     }
 
     EKV.put(@ekv, @prefix <> username, user)
   end
 
-  def put_user(_username, _password, _roles), do: {:error, :invalid}
+  def put_user(_username, _password, _roles, _opts), do: {:error, :invalid}
+
+  @doc "Every user."
+  @spec list_users() :: [Svmm.Auth.user()]
+  def list_users do
+    @ekv
+    |> EKV.scan(@prefix)
+    |> Enum.map(fn {key, user, _vsn} -> public(String.replace_prefix(key, @prefix, ""), user) end)
+    |> Enum.sort_by(& &1.username)
+  end
+
+  @doc "Changes a user's `roles`, `clusters` and/or `password`; `nil` or absent leaves it."
+  @spec update_user(String.t(), map()) ::
+          {:ok, Svmm.Auth.user()} | {:error, :not_found | :invalid}
+  def update_user(username, attrs) when is_binary(username) and is_map(attrs) do
+    case EKV.get(@ekv, @prefix <> username) do
+      nil ->
+        {:error, :not_found}
+
+      user ->
+        with {:ok, user} <- apply_attr(user, :roles, attrs[:roles]),
+             {:ok, user} <- apply_attr(user, :clusters, attrs[:clusters]),
+             {:ok, user} <- apply_attr(user, :password, attrs[:password]) do
+          :ok = EKV.put(@ekv, @prefix <> username, user)
+          {:ok, public(username, user)}
+        end
+    end
+  end
+
+  @doc "Deletes a user."
+  @spec delete_user(String.t()) :: :ok
+  def delete_user(username) when is_binary(username), do: EKV.delete(@ekv, @prefix <> username)
+
+  @roles ["viewer", "power_user", "admin"]
+
+  defp apply_attr(user, _key, nil), do: {:ok, user}
+
+  defp apply_attr(user, :roles, roles) when is_list(roles) and roles != [] do
+    if Enum.all?(roles, &(&1 in @roles)),
+      do: {:ok, %{user | roles: roles}},
+      else: {:error, :invalid}
+  end
+
+  defp apply_attr(user, :clusters, ids) when is_list(ids) do
+    if Enum.all?(ids, &(is_binary(&1) and &1 != "")),
+      do: {:ok, Map.put(user, :clusters, Enum.uniq(ids))},
+      else: {:error, :invalid}
+  end
+
+  defp apply_attr(user, :password, pw) when is_binary(pw) and pw != "",
+    do: {:ok, %{user | password_hash: hash(pw)}}
+
+  defp apply_attr(_user, _key, _value), do: {:error, :invalid}
 
   @doc """
   Applies `SVMM_ADMIN_PASSWORD` to the `admin` user.
@@ -118,7 +176,9 @@ defmodule Svmm.Auth.EKVBackend do
     end
   end
 
-  defp public(username, user), do: %{username: username, roles: user.roles}
+  defp public(username, user),
+    do: %{username: username, roles: user.roles, clusters: Map.get(user, :clusters, [])}
+
   defp invalid, do: {:error, :invalid_credentials}
 
   defp iterations, do: Application.get_env(:svmm, :password_iterations, @default_iterations)

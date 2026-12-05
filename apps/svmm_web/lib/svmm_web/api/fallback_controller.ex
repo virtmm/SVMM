@@ -1,0 +1,35 @@
+defmodule SvmmWeb.API.FallbackController do
+  @moduledoc "Turns the `{:error, reason}` an API action returns into a JSON error."
+  use Phoenix.Controller, formats: [:json]
+
+  import SvmmWeb.API, only: [error: 4, error: 5]
+
+  def call(conn, {:error, :forbidden}),
+    do: error(conn, 403, "forbidden", "Your role does not allow this.")
+
+  def call(conn, {:error, :not_found}), do: error(conn, 404, "not_found", "Not found.")
+
+  def call(conn, {:error, {:invalid, fields}}) when is_map(fields),
+    do: error(conn, 422, "invalid", "The request is not valid.", %{fields: fields})
+
+  def call(conn, {:error, {:invalid, message}}) when is_binary(message),
+    do: error(conn, 422, "invalid", message)
+
+  def call(conn, {:error, :invalid_params}),
+    do: error(conn, 422, "invalid", "The parameters are not valid.")
+
+  def call(conn, {:error, :conflict}), do: error(conn, 409, "conflict", "Already exists.")
+
+  def call(conn, {:error, :not_empty}),
+    do: error(conn, 409, "not_empty", "Still has hosts: move them first.")
+
+  def call(conn, {:error, :invalid_state}),
+    do: error(conn, 409, "invalid_state", "Not possible in the VM's current state.")
+
+  def call(conn, {:error, reason})
+      when reason in [:host_offline, :not_connected, :no_transport, :no_host_available],
+      do: error(conn, 503, "unavailable", "The host or its agent is not available (#{reason}).")
+
+  def call(conn, {:error, reason}),
+    do: error(conn, 422, "rejected", "The request could not be carried out (#{inspect(reason)}).")
+end

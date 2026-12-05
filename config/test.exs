@@ -27,3 +27,6 @@ config :svmm,
 
 # Cheap password hashing in tests, and a known admin for bootstrap tests.
 config :svmm, password_iterations: 1_000
+
+# The tests talk to the gRPC listener without certificates.
+config :svmm, grpc_tls_default: false

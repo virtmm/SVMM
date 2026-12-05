@@ -1,0 +1,103 @@
+defmodule SvmmWeb.API.Serializer do
+  @moduledoc "The JSON shape of the REST API: explicit fields, so internals do not leak."
+
+  @doc "A cluster, with the counts of `Svmm.Inventory.cluster_summaries/0` when given."
+  def cluster(cluster, summary \\ nil) do
+    base = %{id: cluster.id, name: cluster.name, created_at: cluster.created_at}
+
+    if summary,
+      do: Map.merge(base, Map.take(summary, [:hosts, :alive_hosts, :vms])),
+      else: base
+  end
+
+  def host(h) do
+    %{
+      uuid: h.uuid,
+      hostname: h.hostname,
+      cluster_id: h.cluster_id,
+      cluster_name: h.cluster_name,
+      alive: h.alive?,
+      last_seen: h.last_seen,
+      cpu_model: h.cpu_model,
+      cpu_count: h.cpu_count,
+      memory_bytes: Map.get(h, :memory_bytes),
+      vm_count: h.vm_count,
+      limited_visibility: h.limited_visibility?,
+      connections: Enum.map(h.connections, &connection/1)
+    }
+  end
+
+  def connection(c) do
+    %{
+      agent_id: c.agent_id,
+      connection_type: c.connection_type,
+      alive: c.alive?,
+      last_seen: c.last_seen,
+      libvirt_status: c.libvirt_status,
+      libvirt_error: c.libvirt_error,
+      resources: c.resources
+    }
+  end
+
+  @doc "A VM; `detail: true` adds the raw XML and the parsed devices."
+  def vm(v, opts \\ []) do
+    base = %{
+      agent_id: v.agent_id,
+      uuid: v.uuid,
+      name: v.name,
+      state: v.effective_state,
+      power_state: v.state,
+      vcpus: v.vcpus,
+      memory_bytes: v.memory_bytes,
+      host_uuid: v.host_uuid,
+      host_name: v.host_name,
+      cluster_id: v.cluster_id,
+      cluster_name: v.cluster_name,
+      connection_type: v.connection_type,
+      host_alive: v.alive?,
+      usage: v.usage,
+      updated_at: v.updated_at
+    }
+
+    if opts[:detail] do
+      devices =
+        case Svmm.VmDevices.parse(v.xml) do
+          {:ok, devices} -> devices
+          _ -> nil
+        end
+
+      Map.merge(base, %{xml: v.xml, devices: devices})
+    else
+      base
+    end
+  end
+
+  def volumes(pool, report) do
+    %{
+      pool: pool,
+      reported_at: report.reported_at,
+      truncated: report.truncated,
+      volumes: report.volumes
+    }
+  end
+
+  def command(c) do
+    %{
+      id: c.id,
+      agent_id: c.agent_id,
+      action: c.action,
+      status: c.status,
+      result: c.result,
+      sent_at: c.sent_at,
+      completed_at: c.completed_at
+    }
+  end
+
+  def user(u), do: %{username: u.username, roles: u.roles, clusters: u.clusters}
+
+  def token(t) do
+    Map.take(t, [:id, :username, :name, :role, :created_at, :expires_at, :last_used_at])
+  end
+
+  def audit(e), do: e
+end

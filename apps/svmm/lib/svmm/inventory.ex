@@ -71,6 +71,17 @@ defmodule Svmm.Inventory do
     |> Enum.sort_by(& &1.agent_id)
   end
 
+  @doc "The cluster of the host an agent connection belongs to, or `nil`."
+  @spec cluster_of_agent(String.t()) :: String.t() | nil
+  def cluster_of_agent(agent_id) do
+    with %{host_uuid: host_uuid} when is_binary(host_uuid) <- Topology.get_connection(agent_id),
+         %{cluster_id: cluster_id} <- Topology.get_host(host_uuid) do
+      cluster_id
+    else
+      _ -> nil
+    end
+  end
+
   @doc "One row per cluster plus Unassigned, with host, alive-host and VM counts."
   @spec cluster_summaries(DateTime.t()) :: [map()]
   def cluster_summaries(now \\ DateTime.utc_now()) do

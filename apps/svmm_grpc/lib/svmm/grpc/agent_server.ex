@@ -36,20 +36,36 @@ defmodule Svmm.Grpc.AgentServer do
       end)
 
     try do
-      loop(nil, stream)
+      loop(nil, stream, identity!(stream))
     after
       Task.shutdown(reader, :brutal_kill)
     end
   end
 
-  defp loop(agent_id, stream) do
+  # With mutual TLS the certificate says who the agent is, and it may speak for no one else.
+  defp identity!(stream) do
+    case Svmm.Grpc.TLS.peer_identity(stream) do
+      {:ok, name} ->
+        name
+
+      :none ->
+        nil
+
+      :invalid ->
+        raise GRPC.RPCError,
+          status: GRPC.Status.unauthenticated(),
+          message: "the client certificate has no common name"
+    end
+  end
+
+  defp loop(agent_id, stream, identity) do
     receive do
       {:cloud_event, %CloudEvent{} = ev} ->
-        loop(handle_event(ev, agent_id), stream)
+        loop(handle_event(ev, agent_id, identity), stream, identity)
 
       {:push_command, cmd} ->
         push_command(cmd, agent_id, stream)
-        loop(agent_id, stream)
+        loop(agent_id, stream, identity)
 
       :client_finished ->
         disconnected(agent_id)
@@ -58,7 +74,7 @@ defmodule Svmm.Grpc.AgentServer do
         disconnected(agent_id)
 
       {ref, _result} when is_reference(ref) ->
-        loop(agent_id, stream)
+        loop(agent_id, stream, identity)
     end
   end
 
@@ -82,11 +98,23 @@ defmodule Svmm.Grpc.AgentServer do
   end
 
   # Returns the agent id learned from the event source.
-  defp handle_event(%CloudEvent{} = ev, agent_id) do
+  defp handle_event(%CloudEvent{} = ev, agent_id, identity) do
     case agent_id_from_source(ev.source) do
       nil ->
         Logger.warning("Dropping event #{ev.id}: invalid source #{inspect(ev.source)}")
         agent_id
+
+      id when identity != nil and id != identity ->
+        Logger.warning(
+          "Closing a stream: the certificate says #{inspect(identity)} but the event " <>
+            "claims to be #{inspect(id)}"
+        )
+
+        disconnected(agent_id)
+
+        raise GRPC.RPCError,
+          status: GRPC.Status.permission_denied(),
+          message: "the event source does not match the client certificate"
 
       id ->
         if id != agent_id, do: CommandDispatcher.register_stream(id, self())

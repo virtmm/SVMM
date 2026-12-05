@@ -23,16 +23,6 @@ defmodule SvmmWeb.VmLive.Show do
     {"force_stop", :stop_vm, %{force: true}, "Force off"}
   ]
 
-  # Which buttons a power state allows.
-  @allowed %{
-    running: ~w(pause reboot stop force_stop),
-    blocked: ~w(pause reboot stop force_stop),
-    paused: ~w(resume force_stop),
-    shutdown: ~w(force_stop),
-    crashed: ~w(force_stop),
-    shutoff: ~w(start)
-  }
-
   # How many past commands the page lists.
   @history 5
 
@@ -98,46 +88,6 @@ defmodule SvmmWeb.VmLive.Show do
     |> assign(delete_command: nil)
     |> put_flash(:error, "The VM was not deleted: " <> (failure_text(record) || "no answer."))
   end
-
-  # The file disks of the VM for the delete dialog. What only this VM uses is checked; a CD-ROM
-  # or ISO, a read-only or shareable image are shown unchecked; an image another VM of the
-  # same host uses cannot be picked.
-  defp delete_disks(vm) do
-    others =
-      Inventory.list_vms()
-      |> Enum.filter(&(&1.agent_id == vm.agent_id and &1.uuid != vm.uuid))
-      |> Enum.flat_map(fn other ->
-        case Svmm.VmDevices.parse(other.xml) do
-          {:ok, %{disks: disks}} -> for d <- disks, d.source != "", do: {d.source, other.name}
-          _ -> []
-        end
-      end)
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-
-    case Svmm.VmDevices.parse(vm.xml) do
-      {:ok, %{disks: disks}} ->
-        for d <- disks, d.type == "file", d.source != "" do
-          users = Map.get(others, d.source, [])
-
-          %{
-            path: d.source,
-            target: d.target,
-            checked?: users == [] and d.device == "disk" and not d.readonly? and not d.shareable?,
-            taken?: users != [],
-            note: delete_note(d, users)
-          }
-        end
-
-      _ ->
-        []
-    end
-  end
-
-  defp delete_note(_disk, [_ | _] = users), do: "used by #{Enum.join(users, ", ")}: it stays"
-  defp delete_note(%{device: device}, _) when device != "disk", do: "CD-ROM or floppy"
-  defp delete_note(%{readonly?: true}, _), do: "read-only"
-  defp delete_note(%{shareable?: true}, _), do: "shareable"
-  defp delete_note(_disk, _users), do: "only this VM uses it"
 
   defp deleted_text(name, data) do
     removed = paths(data["removed"])
@@ -277,7 +227,7 @@ defmodule SvmmWeb.VmLive.Show do
       {:noreply,
        assign(socket,
          confirm_delete?: true,
-         delete_disks: delete_disks(socket.assigns.vm),
+         delete_disks: Svmm.VmActions.delete_disks(socket.assigns.vm),
          delete_form: to_form(%{}, as: :delete)
        )}
     else
@@ -332,7 +282,7 @@ defmodule SvmmWeb.VmLive.Show do
     %{agent_id: agent_id, vm: vm} = socket.assigns
     socket = assign(socket, edit_form: to_form(%{"xml" => xml}, as: :xml_edit))
 
-    with :ok <- check_edit(xml, vm),
+    with :ok <- Svmm.VmActions.check_edit(xml, vm),
          {:ok, %{id: id}} <-
            SvmmScheduler.submit(:define_vm, %{agent_id: agent_id, xml: xml, start: false}) do
       {:noreply, assign(socket, edit_command: id, edit_error: nil)}
@@ -374,33 +324,7 @@ defmodule SvmmWeb.VmLive.Show do
   defp console_error(:too_many_sessions), do: "Too many consoles are open. Close one first."
   defp console_error(reason), do: send_error("The console", reason)
 
-  defp allowed(state), do: Map.get(@allowed, state, [])
-
-  # An edit must still describe this VM (renaming is not offered) and must not leave VNC
-  # open to the network.
-  defp check_edit(xml, vm) do
-    case Svmm.VmDevices.identity(xml) do
-      :error ->
-        {:error, "That is not valid XML."}
-
-      {:ok, %{name: name}} when name != vm.name ->
-        {:error, "The name must stay #{vm.name}: renaming a VM is not supported here."}
-
-      {:ok, %{uuid: uuid}} when uuid not in ["", vm.uuid] ->
-        {:error, "The UUID must stay #{vm.uuid}."}
-
-      {:ok, _} ->
-        case Svmm.VmDevices.vnc_exposed(xml) do
-          nil ->
-            :ok
-
-          address ->
-            {:error,
-             "The VNC display listens on #{address}: its console could not be opened. " <>
-               "Set listen to 127.0.0.1 (or use a unix socket)."}
-        end
-    end
-  end
+  defp allowed(state), do: Svmm.VmActions.allowed(state)
 
   defp send_error(label, :host_offline), do: "#{label} was not sent: the host is offline."
   defp send_error(label, :vm_not_found), do: "#{label} was not sent: the VM no longer exists."

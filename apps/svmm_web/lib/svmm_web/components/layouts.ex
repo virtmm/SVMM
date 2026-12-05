@@ -71,6 +71,14 @@ defmodule SvmmWeb.Layouts do
             Infrastructure
           </.link>
           <.link
+            navigate={~p"/account/tokens"}
+            id="nav-tokens"
+            title="Tokens for the REST API"
+            class="rounded-md px-2 py-1 text-base-content/60 hover:bg-base-200"
+          >
+            API tokens
+          </.link>
+          <.link
             href={~p"/logout"}
             method="delete"
             id="logout"

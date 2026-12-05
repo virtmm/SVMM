@@ -77,3 +77,6 @@ config :phoenix_live_view,
 # Set a higher stacktrace during development. Avoid configuring such
 # in production as building large stacktraces may be expensive.
 config :phoenix, :stacktrace_depth, 20
+
+# Development: plain gRPC so `svmm-agent -insecure` works. Production defaults to mutual TLS.
+config :svmm, grpc_tls_default: false

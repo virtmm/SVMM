@@ -1,0 +1,587 @@
+defmodule SvmmWeb.APITest do
+  use SvmmWeb.ConnCase, async: false
+
+  alias Svmm.Agents.{Event, Ingress}
+  alias Svmm.Auth.{EKVBackend, Tokens}
+  alias Svmm.Inventory
+
+  defmodule StubTransport do
+    @moduledoc false
+    @behaviour Svmm.Agents.Transport
+
+    @impl true
+    def send_command(agent_id, command) do
+      send(Application.fetch_env!(:svmm, :stub_pid), {:sent, agent_id, command})
+      :ok
+    end
+
+    @impl true
+    def connected?(_agent_id), do: true
+
+    @impl true
+    def connected_count, do: 1
+  end
+
+  setup do
+    clean_inventory_on_exit()
+    previous = Application.fetch_env(:svmm, :agent_transport)
+    Application.put_env(:svmm, :agent_transport, StubTransport)
+    Application.put_env(:svmm, :stub_pid, self())
+    n = System.unique_integer([:positive])
+
+    {:ok, a} = Inventory.create_cluster("alpha-#{n}")
+    {:ok, b} = Inventory.create_cluster("beta-#{n}")
+
+    vm_a = register(a, "a#{n}")
+    vm_b = register(b, "b#{n}")
+
+    users =
+      for {name, roles, clusters} <- [
+            {"adm#{n}", ["admin"], []},
+            {"op#{n}", ["power_user"], [a.id]},
+            {"view#{n}", ["viewer"], [a.id, b.id]}
+          ],
+          into: %{} do
+        :ok = EKVBackend.put_user(name, "password123", roles, clusters: clusters)
+        {hd(roles), name}
+      end
+
+    on_exit(fn ->
+      Application.delete_env(:svmm, :stub_pid)
+
+      case previous do
+        {:ok, value} -> Application.put_env(:svmm, :agent_transport, value)
+        :error -> Application.delete_env(:svmm, :agent_transport)
+      end
+
+      for {_role, name} <- users do
+        Tokens.revoke_all(name)
+        EKV.delete(:svmm_cluster, "auth/users/" <> name)
+      end
+
+      for prefix <- ["audit/", "auth/tokens/"],
+          {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, prefix)),
+          do: EKV.delete(:svmm_cluster, key)
+    end)
+
+    {:ok, a: a, b: b, vm_a: vm_a, vm_b: vm_b, users: users}
+  end
+
+  defp register(cluster, tag) do
+    agent = "agent-#{tag}"
+    host = "host-#{tag}"
+    uuid = "vm-#{tag}"
+
+    send_event(agent, :registration, %{
+      connection_type: :system,
+      user: "",
+      agent_version: "0.2.0",
+      host: %{uuid: host, hostname: "kvm-#{tag}", os: %{}, cpu_model: "x", cpu_count: 1}
+    })
+
+    :ok = Inventory.assign_host(host, cluster.id)
+
+    xml =
+      "<domain><name>vm-#{tag}</name><uuid>#{uuid}</uuid><devices>" <>
+        "<disk type='file' device='disk'><source file='/images/#{tag}.qcow2'/><target dev='vda'/></disk>" <>
+        "<disk type='file' device='cdrom'><source file='/isos/x.iso'/><target dev='sda'/></disk>" <>
+        "</devices></domain>"
+
+    send_event(agent, :vm, %{
+      change: :added,
+      uuid: uuid,
+      name: "vm-#{tag}",
+      state: :running,
+      vcpus: 1,
+      memory_bytes: 1024,
+      xml: xml
+    })
+
+    %{agent: agent, uuid: uuid, host: host, name: "vm-#{tag}"}
+  end
+
+  defp send_event(agent, kind, payload) do
+    Ingress.handle(%Event{
+      kind: kind,
+      agent_id: agent,
+      received_at: DateTime.utc_now(),
+      payload: payload
+    })
+  end
+
+  defp token(users, role, token_role \\ nil) do
+    {:ok, secret, _} = Tokens.create(users[role], %{name: "t", role: token_role || role})
+    secret
+  end
+
+  defp call(conn, method, path, token, body \\ nil) do
+    conn = if token, do: put_req_header(conn, "authorization", "Bearer " <> token), else: conn
+    conn = put_req_header(conn, "accept", "application/json")
+    Phoenix.ConnTest.dispatch(conn, @endpoint, method, path, body)
+  end
+
+  describe "authentication" do
+    test "no token, a wrong token and a revoked token are 401", %{conn: conn, users: users} do
+      assert call(conn, :get, "/api/v1/vms", nil).status == 401
+      assert call(conn, :get, "/api/v1/vms", "svmm_0000000000000000_nope").status == 401
+      assert call(conn, :get, "/api/v1/vms", "garbage").status == 401
+
+      secret = token(users, "admin")
+      assert call(conn, :get, "/api/v1/me", secret).status == 200
+      ["svmm", id | _] = String.split(secret, "_", parts: 3)
+      Tokens.revoke(id)
+      resp = call(conn, :get, "/api/v1/me", secret)
+      assert resp.status == 401
+      assert get_resp_header(resp, "www-authenticate") != []
+    end
+
+    test "an expired token is refused", %{conn: conn, users: users} do
+      {:ok, secret, record} = Tokens.create(users["admin"], %{name: "old", role: "admin"})
+
+      EKV.put(:svmm_cluster, "auth/tokens/" <> record.id, %{
+        record
+        | expires_at: ~U[2020-01-01 00:00:00Z]
+      })
+
+      assert call(conn, :get, "/api/v1/me", secret).status == 401
+    end
+
+    test "a token of a deleted user stops working", %{conn: conn, users: users} do
+      secret = token(users, "viewer")
+      assert call(conn, :get, "/api/v1/me", secret).status == 200
+      EKV.delete(:svmm_cluster, "auth/users/" <> users["viewer"])
+      assert call(conn, :get, "/api/v1/me", secret).status == 401
+    end
+
+    test "a token never has more than its user's role", %{conn: conn, users: users} do
+      secret = token(users, "viewer", "admin")
+      body = json_response(call(conn, :get, "/api/v1/me", secret), 200)
+      assert body["user"]["role"] == "viewer"
+
+      secret = token(users, "admin", "viewer")
+
+      assert json_response(call(conn, :get, "/api/v1/me", secret), 200)["user"]["role"] ==
+               "viewer"
+    end
+  end
+
+  describe "reading, scoped to clusters" do
+    test "an operator sees only the VMs of their clusters", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      body = json_response(call(conn, :get, "/api/v1/vms", secret), 200)
+      assert Enum.map(body["vms"], & &1["uuid"]) == [ctx.vm_a.uuid]
+
+      assert call(conn, :get, "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}", secret).status ==
+               200
+
+      # Not forbidden but not found: the caller learns nothing about other clusters.
+      assert call(conn, :get, "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}", secret).status ==
+               404
+
+      assert call(conn, :get, "/api/v1/hosts/#{ctx.vm_b.host}", secret).status == 404
+      assert call(conn, :get, "/api/v1/clusters/#{ctx.b.id}", secret).status == 404
+
+      clusters = json_response(call(conn, :get, "/api/v1/clusters", secret), 200)["clusters"]
+      assert Enum.map(clusters, & &1["id"]) == [ctx.a.id]
+      hosts = json_response(call(conn, :get, "/api/v1/hosts", secret), 200)["hosts"]
+      assert Enum.map(hosts, & &1["uuid"]) == [ctx.vm_a.host]
+    end
+
+    test "the admin sees everything, with the XML and devices of one VM",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+      assert length(json_response(call(conn, :get, "/api/v1/vms", secret), 200)["vms"]) == 2
+
+      body =
+        json_response(
+          call(conn, :get, "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}", secret),
+          200
+        )
+
+      assert body["vm"]["xml"] =~ "<domain>"
+      assert body["vm"]["cluster_id"] == ctx.b.id
+      assert [%{"path" => _}] = Enum.filter(body["deletable_disks"], & &1["checked?"])
+    end
+
+    test "a viewer with both clusters sees both but cannot act", %{conn: conn, users: u} = ctx do
+      secret = token(u, "viewer")
+      assert length(json_response(call(conn, :get, "/api/v1/vms", secret), 200)["vms"]) == 2
+
+      resp =
+        call(
+          conn,
+          :post,
+          "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/actions/force_stop",
+          secret
+        )
+
+      assert json_response(resp, 403)["error"]["code"] == "forbidden"
+      refute_received {:sent, _, _}
+
+      # A viewer sees VMs, not the infrastructure.
+      for path <- ["/hosts", "/clusters", "/commands"] do
+        assert call(conn, :get, "/api/v1" <> path, secret).status == 403
+      end
+
+      assert call(conn, :get, "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}", secret).status ==
+               200
+    end
+  end
+
+  describe "acting" do
+    test "an operator runs a power action in their cluster and reads the command",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      path = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/actions/force_stop"
+      body = json_response(call(conn, :post, path, secret), 202)
+
+      agent = ctx.vm_a.agent
+      assert_receive {:sent, ^agent, %{action: :stop_vm, params: %{force: true}}}
+      id = body["command"]["id"]
+      cmd = json_response(call(conn, :get, "/api/v1/commands/#{id}", secret), 200)["command"]
+      assert cmd["status"] == "pending"
+
+      assert id in Enum.map(
+               json_response(call(conn, :get, "/api/v1/commands", secret), 200)["commands"],
+               & &1["id"]
+             )
+    end
+
+    test "a power user cannot reach another cluster, nor what only admins do",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      other = "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}"
+
+      assert call(conn, :post, other <> "/actions/force_stop", secret).status == 404
+      assert call(conn, :delete, other, secret).status in [403, 404]
+
+      assert call(conn, :delete, "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}", secret).status ==
+               202
+
+      assert_receive {:sent, _, %{action: :delete_vm}}
+
+      assert call(conn, :post, "/api/v1/clusters", secret, %{"name" => "x"}).status == 403
+      assert call(conn, :get, "/api/v1/users", secret).status == 403
+      assert call(conn, :get, "/api/v1/audit", secret).status == 403
+      refute_received {:sent, _, _}
+    end
+
+    test "a command of another cluster is not visible", %{conn: conn, users: u} = ctx do
+      admin = token(u, "admin")
+      path = "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}/actions/force_stop"
+      id = json_response(call(conn, :post, path, admin), 202)["command"]["id"]
+      assert call(conn, :get, "/api/v1/commands/#{id}", token(u, "power_user")).status == 404
+    end
+
+    test "a power action the state does not allow is a conflict", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      path = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/actions/start"
+
+      assert json_response(call(conn, :post, path, secret), 409)["error"]["code"] ==
+               "invalid_state"
+
+      path = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/actions/explode"
+      assert call(conn, :post, path, secret).status == 422
+    end
+
+    test "CD-ROM insert and eject", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      path = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/cdroms/sda"
+
+      assert call(conn, :put, path, secret, %{"path" => "/isos/new.iso"}).status == 202
+
+      assert_receive {:sent, _,
+                      %{action: :change_media, params: %{target: "sda", path: "/isos/new.iso"}}}
+
+      assert call(conn, :put, path, secret, %{"path" => nil}).status == 202
+      assert_receive {:sent, _, %{action: :change_media, params: %{path: ""}}}
+
+      assert call(conn, :put, String.replace(path, "sda", "nope"), secret, %{"path" => ""}).status ==
+               404
+    end
+
+    test "an admin edits the XML, with the same checks as the UI",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+      path = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/xml"
+      xml = "<domain><name>#{ctx.vm_a.name}</name><uuid>#{ctx.vm_a.uuid}</uuid></domain>"
+
+      assert call(conn, :put, path, secret, %{"xml" => xml}).status == 202
+      assert_receive {:sent, _, %{action: :define_vm}}
+
+      renamed = String.replace(xml, ctx.vm_a.name, "other")
+      assert call(conn, :put, path, secret, %{"xml" => renamed}).status == 422
+      assert call(conn, :put, path, secret, %{"xml" => "nope"}).status == 422
+      assert call(conn, :put, path, token(u, "viewer"), %{"xml" => xml}).status == 403
+      assert call(conn, :put, path, token(u, "power_user"), %{"xml" => xml}).status == 202
+    end
+
+    test "an admin deletes a VM and picks the disks", %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+      path = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}"
+      own = "/images/a#{String.replace_prefix(ctx.vm_a.uuid, "vm-a", "")}.qcow2"
+
+      assert call(conn, :delete, path, secret, %{"remove_paths" => [own, "/etc/passwd"]}).status ==
+               202
+
+      assert_receive {:sent, _, %{action: :delete_vm, params: %{remove_paths: paths}}}
+      assert paths == [own]
+
+      assert call(conn, :delete, path, secret, %{"remove_storage" => true}).status == 202
+      assert_receive {:sent, _, %{action: :delete_vm, params: %{remove_paths: [^own]}}}
+    end
+
+    test "creating a VM validates the options", %{conn: conn, users: u, vm_a: vm_a, vm_b: vm_b} do
+      secret = token(u, "admin")
+
+      resp =
+        call(conn, :post, "/api/v1/vms", secret, %{
+          "vm" => %{"name" => "bad name!", "memory_mib" => 1}
+        })
+
+      fields = json_response(resp, 422)["error"]["fields"]
+      assert Map.has_key?(fields, "name")
+      assert Map.has_key?(fields, "memory_mib")
+
+      ok = %{
+        "vm" => %{
+          "name" => "web-1",
+          "memory_mib" => 1024,
+          "vcpus" => 1,
+          "disk_kind" => "new_qcow2"
+        },
+        "host_uuid" => vm_a.host
+      }
+
+      resp = call(conn, :post, "/api/v1/vms", secret, ok)
+      assert json_response(resp, 202)["command"]["id"]
+      assert_receive {:sent, _, %{action: :create_vm}}
+
+      assert call(conn, :post, "/api/v1/vms", token(u, "viewer"), ok).status == 403
+
+      # A power user creates in their own clusters only.
+      power = token(u, "power_user")
+      assert call(conn, :post, "/api/v1/vms", power, ok).status == 202
+      assert_receive {:sent, _, %{action: :create_vm}}
+      foreign = Map.put(ok, "host_uuid", vm_b.host)
+      assert call(conn, :post, "/api/v1/vms", power, foreign).status == 422
+      byname = Map.delete(ok, "host_uuid")
+      assert call(conn, :post, "/api/v1/vms", power, byname).status in [202, 422]
+    end
+  end
+
+  describe "volumes" do
+    setup %{vm_a: vm} do
+      send_event(vm.agent, :host_resources, %{
+        networks: [],
+        pools: [
+          %{
+            name: "default",
+            path: "/images",
+            state: :running,
+            capacity_bytes: 1,
+            allocation_bytes: 0,
+            available_bytes: 1,
+            autostart: true
+          }
+        ]
+      })
+
+      :ok
+    end
+
+    test "listing, refreshing and deleting", %{conn: conn, users: u, vm_a: vm} do
+      base = "/api/v1/connections/#{vm.agent}/pools/default/volumes"
+      op = token(u, "power_user")
+
+      body = json_response(call(conn, :get, base, op), 200)
+      assert body["reported_at"] == nil
+
+      assert call(conn, :post, base <> "/refresh", op).status == 202
+      assert_receive {:sent, _, %{action: :list_volumes, params: %{pool: "default"}}}
+
+      Svmm.Agents.PoolVolumes.put(vm.agent, %{
+        pool: "default",
+        volumes: [
+          %{
+            name: "a.qcow2",
+            path: "/images/a.qcow2",
+            format: "qcow2",
+            capacity_bytes: 1,
+            allocation_bytes: 1
+          }
+        ]
+      })
+
+      body = json_response(call(conn, :get, base, op), 200)
+      assert [%{"name" => "a.qcow2"}] = body["volumes"]
+      assert body["reported_at"]
+
+      assert call(conn, :delete, base <> "/a.qcow2", token(u, "viewer")).status == 403
+      assert call(conn, :delete, base <> "/a.qcow2", op).status == 202
+
+      assert_receive {:sent, _,
+                      %{action: :delete_volume, params: %{pool: "default", name: "a.qcow2"}}}
+
+      assert call(conn, :get, "/api/v1/connections/#{vm.agent}/pools/nope/volumes", op).status ==
+               404
+    end
+
+    test "another cluster's connection is not found", %{conn: conn, users: u, vm_b: vm} do
+      path = "/api/v1/connections/#{vm.agent}/pools/default/volumes"
+      assert call(conn, :get, path, token(u, "power_user")).status == 404
+    end
+  end
+
+  describe "administration" do
+    test "an admin manages clusters and assigns a host", %{conn: conn, users: u, vm_b: vm} do
+      secret = token(u, "admin")
+
+      resp =
+        call(conn, :post, "/api/v1/clusters", secret, %{
+          "name" => "gamma-#{System.unique_integer([:positive])}"
+        })
+
+      id = json_response(resp, 201)["cluster"]["id"]
+
+      assert call(conn, :put, "/api/v1/hosts/#{vm.host}/cluster", secret, %{"cluster_id" => id}).status ==
+               200
+
+      assert call(conn, :delete, "/api/v1/clusters/#{id}", secret).status == 409
+
+      assert call(conn, :put, "/api/v1/hosts/#{vm.host}/cluster", secret, %{
+               "cluster_id" => "nope"
+             }).status == 422
+
+      assert call(conn, :put, "/api/v1/hosts/#{vm.host}/cluster", secret, %{"cluster_id" => nil}).status ==
+               200
+
+      assert call(conn, :delete, "/api/v1/clusters/#{id}", secret).status == 204
+    end
+
+    test "the admin gives an operator access to a cluster, and it applies at once",
+         %{conn: conn, users: u, b: b} = ctx do
+      admin = token(u, "admin")
+      op = token(u, "power_user")
+      path = "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}"
+      assert call(conn, :get, path, op).status == 404
+
+      resp =
+        call(conn, :patch, "/api/v1/users/#{u["power_user"]}", admin, %{
+          "clusters" => [ctx.a.id, b.id]
+        })
+
+      assert json_response(resp, 200)["user"]["clusters"] == [ctx.a.id, b.id]
+      assert call(conn, :get, path, op).status == 200
+
+      resp =
+        call(conn, :patch, "/api/v1/users/#{u["power_user"]}", admin, %{"clusters" => ["unknown"]})
+
+      assert resp.status == 422
+    end
+
+    test "users: create, conflict, delete (not yourself)", %{conn: conn, users: u} do
+      admin = token(u, "admin")
+      name = "new#{System.unique_integer([:positive])}"
+      body = %{"username" => name, "password" => "secret-password", "roles" => ["viewer"]}
+
+      assert json_response(call(conn, :post, "/api/v1/users", admin, body), 201)["user"][
+               "username"
+             ] == name
+
+      assert call(conn, :post, "/api/v1/users", admin, body).status == 409
+
+      assert call(conn, :post, "/api/v1/users", admin, %{
+               body
+               | "roles" => ["root"],
+                 "username" => "x"
+             }).status == 422
+
+      assert call(conn, :delete, "/api/v1/users/#{u["admin"]}", admin).status == 422
+      assert call(conn, :delete, "/api/v1/users/#{name}", admin).status == 204
+      assert call(conn, :get, "/api/v1/users/#{name}", admin).status == 404
+    end
+
+    test "tokens: created once, listed without the secret, capped by your role", %{
+      conn: conn,
+      users: u
+    } do
+      op = token(u, "power_user")
+      resp = call(conn, :post, "/api/v1/tokens", op, %{"name" => "ci", "role" => "viewer"})
+      %{"token" => t, "secret" => secret} = json_response(resp, 201)
+      assert String.starts_with?(secret, "svmm_")
+      assert call(conn, :get, "/api/v1/me", secret).status == 200
+
+      listed = json_response(call(conn, :get, "/api/v1/tokens", op), 200)["tokens"]
+      assert Enum.any?(listed, &(&1["id"] == t["id"]))
+      refute inspect(listed) =~ secret
+
+      assert call(conn, :post, "/api/v1/tokens", op, %{"name" => "x", "role" => "admin"}).status ==
+               403
+
+      assert call(conn, :post, "/api/v1/tokens", op, %{"name" => ""}).status == 422
+
+      assert call(conn, :delete, "/api/v1/tokens/#{t["id"]}", op).status == 204
+      assert call(conn, :get, "/api/v1/me", secret).status == 401
+    end
+
+    test "someone else's token is not yours to revoke", %{conn: conn, users: u} do
+      {:ok, _secret, theirs} = Tokens.create(u["viewer"], %{name: "v", role: "viewer"})
+
+      assert call(conn, :delete, "/api/v1/tokens/#{theirs.id}", token(u, "power_user")).status ==
+               404
+
+      assert call(conn, :delete, "/api/v1/tokens/#{theirs.id}", token(u, "admin")).status == 204
+    end
+  end
+
+  describe "audit" do
+    test "writes and refusals are recorded; reads are not", %{conn: conn, users: u} = ctx do
+      admin = token(u, "admin")
+      op = token(u, "power_user")
+
+      call(conn, :get, "/api/v1/vms", admin)
+      call(conn, :post, "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/actions/force_stop", op)
+      call(conn, :delete, "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}", token(u, "viewer"))
+      call(conn, :get, "/api/v1/vms", nil)
+
+      entries = json_response(call(conn, :get, "/api/v1/audit", admin), 200)["entries"]
+      actions = Enum.map(entries, & &1["action"])
+
+      assert "vm.force_stop" in actions
+      assert "vm.delete" in actions
+      refute Enum.any?(entries, &(&1["action"] == "http.get" and &1["outcome"] == "ok"))
+
+      denied = Enum.find(entries, &(&1["action"] == "vm.delete"))
+      assert denied["outcome"] == "denied"
+      assert denied["actor"] == u["viewer"]
+      assert denied["via"] == "token"
+      assert denied["status"] == 403
+
+      anonymous = Enum.find(entries, &(&1["actor"] == nil))
+      assert anonymous["outcome"] == "denied"
+      assert anonymous["status"] == 401
+
+      only =
+        json_response(call(conn, :get, "/api/v1/audit?outcome=denied&action=vm.", admin), 200)[
+          "entries"
+        ]
+
+      assert Enum.all?(only, &(&1["outcome"] == "denied"))
+    end
+
+    test "secrets never reach the trail", %{conn: conn, users: u} do
+      admin = token(u, "admin")
+
+      call(conn, :post, "/api/v1/users", admin, %{
+        "username" => "z#{System.unique_integer([:positive])}",
+        "password" => "hunter2-long",
+        "roles" => ["viewer"]
+      })
+
+      entries = json_response(call(conn, :get, "/api/v1/audit", admin), 200)["entries"]
+      refute inspect(entries) =~ "hunter2-long"
+      refute inspect(entries) =~ admin
+    end
+  end
+end

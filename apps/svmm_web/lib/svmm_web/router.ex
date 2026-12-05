@@ -16,6 +16,11 @@ defmodule SvmmWeb.Router do
 
   pipeline :api do
     plug :accepts, ["json"]
+    plug SvmmWeb.API.AuditPlug
+  end
+
+  pipeline :api_auth do
+    plug SvmmWeb.API.Auth
   end
 
   scope "/", SvmmWeb do
@@ -38,6 +43,7 @@ defmodule SvmmWeb.Router do
       on_mount: [{SvmmWeb.UserAuth, :require_authenticated}, SvmmWeb.LiveRefresh] do
       live "/", OverviewLive
       live "/server", ServerLive
+      live "/account/tokens", AccountLive.Tokens
       live "/clusters", ClusterLive.Index
       live "/hosts", HostLive.Index
       live "/hosts/:uuid", HostLive.Show
@@ -48,10 +54,49 @@ defmodule SvmmWeb.Router do
     end
   end
 
-  # Other scopes may use custom stacks.
-  # scope "/api", SvmmWeb do
-  #   pipe_through :api
-  # end
+  # The REST API: bearer tokens, JSON, every request audited (see docs/rest_api.yaml).
+  scope "/api/v1", SvmmWeb.API do
+    pipe_through [:api, :api_auth]
+
+    get "/me", MeController, :show
+
+    get "/clusters", ClusterController, :index
+    post "/clusters", ClusterController, :create
+    get "/clusters/:id", ClusterController, :show
+    patch "/clusters/:id", ClusterController, :update
+    delete "/clusters/:id", ClusterController, :delete
+
+    get "/hosts", HostController, :index
+    get "/hosts/:uuid", HostController, :show
+    put "/hosts/:uuid/cluster", HostController, :assign
+
+    get "/connections/:agent_id/pools/:pool/volumes", VolumeController, :index
+    post "/connections/:agent_id/pools/:pool/volumes/refresh", VolumeController, :refresh
+    delete "/connections/:agent_id/pools/:pool/volumes/:name", VolumeController, :delete
+
+    get "/vms", VmController, :index
+    post "/vms", VmController, :create
+    get "/vms/:agent_id/:uuid", VmController, :show
+    delete "/vms/:agent_id/:uuid", VmController, :delete
+    put "/vms/:agent_id/:uuid/xml", VmController, :update_xml
+    post "/vms/:agent_id/:uuid/actions/:action", VmController, :power
+    put "/vms/:agent_id/:uuid/cdroms/:target", VmController, :media
+
+    get "/commands", CommandController, :index
+    get "/commands/:id", CommandController, :show
+
+    get "/tokens", TokenController, :index
+    post "/tokens", TokenController, :create
+    delete "/tokens/:id", TokenController, :delete
+
+    get "/users", UserController, :index
+    post "/users", UserController, :create
+    get "/users/:username", UserController, :show
+    patch "/users/:username", UserController, :update
+    delete "/users/:username", UserController, :delete
+
+    get "/audit", AuditController, :index
+  end
 
   # Enable LiveDashboard in development
   if Application.compile_env(:svmm_web, :dev_routes) do

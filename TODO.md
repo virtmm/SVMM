@@ -120,10 +120,11 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 7. Security, Users & Access Control
 
-- [ ] mTLS for the server / agent gRPC channel (architecture §22.6)
-  - [ ] `svmm_grpc`: require and verify client certificates; bind the CloudEvent `source` to the certificate identity
-  - [ ] Agent: client certificate, CA pinning, TLS 1.3 minimum
-  - [ ] `--insecure` / `GRPC_TLS=false` development only: explicit on both ends, warning at startup and reconnect, documented as never for production
+- [~] mTLS for the server / agent gRPC channel (architecture §22.6, §21.17); works with hand-made certificates (`scripts/dev-pki.sh`)
+  - [x] `svmm_grpc`: require and verify client certificates; bind the CloudEvent `source` to the certificate identity
+  - [x] Agent: client certificate, CA pinning, TLS 1.3 minimum
+  - [x] `--insecure` / `GRPC_TLS=false` development only: explicit on both ends, warning at startup and reconnect, documented as never for production
+  - [ ] Bind `ConsoleTunnel` to the certificate identity too
   - [ ] `svmm pki` command (init CA, issue server cert, enrolment token, sign CSR, rotate, revoke)
   - [ ] `svmm-agent enroll` (token with CA fingerprint; offline CSR fallback)
   - [ ] Certificate renewal (systemd timer) and revocation list in EKV
@@ -132,7 +133,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [ ] *(Future)* Operator pairing with a 5 digit short authentication string: pending hosts (heartbeat only) approved in the UI and added to a cluster, replacing manual token enrolment for interactive installs (architecture §22.6)
 - [ ] User management, being able to create users, log in, etc.
 - [ ] GUI for user management
-- [ ] User permissions (viewer, operator, admin roles proposed in the spec, `architecture.md` §6)
+- [~] User permissions: viewer, power_user, admin enforced in the REST API; UI enforcement and the admin page to come
 - [ ] Never persist secrets (cloud-init passwords, console credentials) in domain XML or topology
 
 ## 8. APIs & Integrations
@@ -167,3 +168,6 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 - [ ] Cluster-level networks and storage, derived from the hosts (not before clusters can be compared)
 - [ ] Header status indicator for hosts that need attention
 - [x] VNC console toolbar: full screen, scaling, quality, special keys (Ctrl+Alt+Del and others); clipboard sync still open
+- [x] REST API `/api/v1` with bearer tokens, role and per-cluster authorization, audit trail (see §21.16)
+- [ ] Enforce roles and cluster scope in the web UI (today only the API does), audit UI actions, admin page for users and cluster access
+- [ ] Rate-limit failed token authentication; JWT/OIDC to replace API tokens; token scopes narrower than a role

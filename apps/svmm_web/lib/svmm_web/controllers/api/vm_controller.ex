@@ -1,0 +1,264 @@
+defmodule SvmmWeb.API.VmController do
+  use SvmmWeb.API.Controller
+
+  alias Svmm.{Inventory, VmActions, VmDevices}
+  alias Svmm.Agents.VmSpec
+
+  @mib 1024 * 1024
+  @gib 1024 * @mib
+
+  def index(conn, params) do
+    with :ok <- authorize(conn, :view) do
+      vms =
+        Inventory.list_vms()
+        |> visible(conn, & &1.cluster_id)
+        |> filter(:cluster_id, params["cluster_id"])
+        |> filter(:host_uuid, params["host_uuid"])
+        |> filter(:effective_state, params["state"] && String.to_existing_atom(params["state"]))
+
+      json(conn, %{vms: Enum.map(vms, &Serializer.vm/1)})
+    end
+  rescue
+    ArgumentError -> {:error, {:invalid, %{state: "unknown state"}}}
+  end
+
+  def show(conn, %{"agent_id" => agent_id, "uuid" => uuid}) do
+    with :ok <- authorize(conn, :view),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid) do
+      json(conn, %{
+        vm: Serializer.vm(vm, detail: true),
+        deletable_disks: VmActions.delete_disks(vm)
+      })
+    end
+  end
+
+  @doc """
+  Creates a VM: `{"vm": {name, memory_mib, vcpus, disk_kind, disk_size_gib, ...}}` or
+  `{"xml": "<domain>..."}`, with optional `host_uuid`, `cluster_id` and `start`. Answers 202
+  with the command; its result has the new VM's uuid.
+  """
+  def create(conn, params) do
+    conn =
+      audit(conn, "vm.create", params["vm"] && params["vm"]["name"], %{
+        host_uuid: params["host_uuid"]
+      })
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, source} <- source(params),
+         {:ok, place} <- placement(conn, params),
+         opts = [start: params["start"] == true] ++ place,
+         {:ok, %{id: id, agent_id: agent_id, host_uuid: host_uuid}} <-
+           SvmmScheduler.create_vm(source, opts) do
+      conn
+      |> audit("vm.create", params["vm"] && params["vm"]["name"], %{host_uuid: host_uuid})
+      |> put_status(202)
+      |> json(%{
+        command: %{id: id, agent_id: agent_id, url: "/api/v1/commands/#{id}"},
+        host_uuid: host_uuid
+      })
+    end
+  end
+
+  def delete(conn, %{"agent_id" => agent_id, "uuid" => uuid} = params) do
+    conn = audit(conn, "vm.delete", uuid)
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid) do
+      disks = VmActions.delete_disks(vm)
+      paths = chosen_paths(disks, params)
+      conn = audit(conn, "vm.delete", uuid, %{name: vm.name, remove_paths: paths})
+
+      with {:ok, sent} <-
+             SvmmScheduler.submit(:delete_vm, %{
+               agent_id: agent_id,
+               vm_uuid: uuid,
+               remove_storage: false,
+               remove_paths: paths
+             }) do
+        accepted(conn, sent)
+      end
+    end
+  end
+
+  def update_xml(conn, %{"agent_id" => agent_id, "uuid" => uuid} = params) do
+    conn = audit(conn, "vm.edit_xml", uuid, %{bytes: byte_size(to_string(params["xml"]))})
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
+         {:ok, xml} <- fetch_xml(params),
+         :ok <- VmActions.check_edit(xml, vm) |> invalid(),
+         {:ok, sent} <-
+           SvmmScheduler.submit(:define_vm, %{agent_id: agent_id, xml: xml, start: false}) do
+      accepted(conn, sent)
+    end
+  end
+
+  def power(conn, %{"agent_id" => agent_id, "uuid" => uuid, "action" => name}) do
+    conn = audit(conn, "vm.#{name}", uuid)
+
+    with :ok <- authorize(conn, :operate),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
+         {:ok, {command, extra}} <- power_command(name),
+         :ok <- allowed(vm, name),
+         {:ok, sent} <-
+           SvmmScheduler.submit(command, Map.merge(extra, %{vm_uuid: uuid, agent_id: agent_id})) do
+      accepted(conn, sent)
+    end
+  end
+
+  @doc "Inserts an image in a CD-ROM drive (`path`), or ejects it (`path` empty or null)."
+  def media(conn, %{"agent_id" => agent_id, "uuid" => uuid, "target" => target} = params) do
+    path = params["path"] || ""
+
+    conn =
+      audit(conn, if(path == "", do: "vm.eject", else: "vm.insert_media"), uuid, %{
+        target: target,
+        path: path
+      })
+
+    with :ok <- authorize(conn, :operate),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
+         true <- drive?(vm, target) || {:error, :not_found},
+         {:ok, sent} <-
+           SvmmScheduler.submit(:change_media, %{
+             agent_id: agent_id,
+             vm_uuid: uuid,
+             target: target,
+             path: path
+           }) do
+      accepted(conn, sent)
+    end
+  end
+
+  # --- helpers ---
+
+  defp filter(vms, _field, nil), do: vms
+  defp filter(vms, field, value), do: Enum.filter(vms, &(Map.get(&1, field) == value))
+
+  defp power_command(name) do
+    case VmActions.power(name) do
+      {:ok, found} ->
+        {:ok, found}
+
+      :error ->
+        {:error, {:invalid, %{action: "one of " <> Enum.join(VmActions.power_names(), ", ")}}}
+    end
+  end
+
+  defp allowed(vm, name) do
+    if vm.alive? and name in VmActions.allowed(vm.effective_state),
+      do: :ok,
+      else: {:error, :invalid_state}
+  end
+
+  defp drive?(vm, target) do
+    case VmDevices.parse(vm.xml) do
+      {:ok, %{disks: disks}} -> Enum.any?(disks, &(&1.device == "cdrom" and &1.target == target))
+      _ -> false
+    end
+  end
+
+  defp fetch_xml(%{"xml" => xml}) when is_binary(xml) and xml != "", do: {:ok, xml}
+  defp fetch_xml(_), do: {:error, {:invalid, %{xml: "is required"}}}
+
+  defp invalid(:ok), do: :ok
+  defp invalid({:error, message}), do: {:error, {:invalid, %{xml: message}}}
+
+  # `remove_storage: true` takes what the dialog of the UI would check; otherwise only the
+  # `remove_paths` asked for, and never an image another VM uses.
+  defp chosen_paths(disks, %{"remove_storage" => true}),
+    do: for(d <- disks, d.checked?, do: d.path)
+
+  defp chosen_paths(disks, params) do
+    offered = for d <- disks, not d.taken?, do: d.path
+    params |> Map.get("remove_paths") |> List.wrap() |> Enum.filter(&(&1 in offered))
+  end
+
+  # Where the VM may go: what the caller names must be theirs, and a caller limited to some
+  # clusters never lets the scheduler pick outside them.
+  defp placement(conn, params) do
+    p = principal(conn)
+    host = params["host_uuid"]
+    cluster = params["cluster_id"]
+
+    cond do
+      is_binary(host) and host != "" ->
+        case fetch_host(conn, host) do
+          {:ok, _} -> {:ok, [host_uuid: host]}
+          _ -> {:error, {:invalid, %{host_uuid: "unknown host"}}}
+        end
+
+      is_binary(cluster) and cluster != "" ->
+        if Svmm.Auth.Policy.sees_cluster?(p, cluster),
+          do: {:ok, [cluster_id: cluster]},
+          else: {:error, {:invalid, %{cluster_id: "unknown cluster"}}}
+
+      p.clusters == :all ->
+        {:ok, []}
+
+      length(p.clusters) == 1 ->
+        {:ok, [cluster_id: hd(p.clusters)]}
+
+      true ->
+        {:error, {:invalid, %{cluster_id: "or host_uuid is required: you have several clusters"}}}
+    end
+  end
+
+  defp source(%{"xml" => xml}) when is_binary(xml) do
+    cond do
+      String.trim(xml) == "" ->
+        {:error, {:invalid, %{xml: "is required"}}}
+
+      address = VmDevices.vnc_exposed(xml) ->
+        {:error, {:invalid, %{xml: "VNC listens on #{address}: use 127.0.0.1"}}}
+
+      true ->
+        {:ok, {:xml, xml}}
+    end
+  end
+
+  defp source(%{"vm" => vm}) when is_map(vm) do
+    attrs = %{
+      name: vm["name"],
+      memory_bytes: scaled(vm["memory_mib"], @mib),
+      vcpus: vm["vcpus"],
+      os_variant: vm["os_variant"],
+      firmware: vm["firmware"],
+      disk_kind: vm["disk_kind"],
+      disk_size_bytes: scaled(vm["disk_size_gib"], @gib),
+      pool: vm["pool"],
+      disk_path: vm["disk_path"],
+      source_kind: vm["source_kind"],
+      source_path: vm["source_path"],
+      network: vm["network"],
+      vnc: vm["vnc"],
+      serial: vm["serial"]
+    }
+
+    case VmSpec.normalize(attrs) do
+      {:ok, spec} -> {:ok, {:spec, spec}}
+      {:error, errors} -> {:error, {:invalid, rename(errors)}}
+    end
+  end
+
+  defp source(_), do: {:error, {:invalid, %{vm: "or xml is required"}}}
+
+  defp scaled(n, unit) when is_integer(n) and n > 0, do: n * unit
+
+  defp scaled(n, unit) when is_binary(n) do
+    case Integer.parse(String.trim(n)) do
+      {n, ""} when n > 0 -> n * unit
+      _ -> 0
+    end
+  end
+
+  defp scaled(_, _), do: 0
+
+  defp rename(errors) do
+    Map.new(errors, fn
+      {:memory_bytes, m} -> {:memory_mib, m}
+      {:disk_size, m} -> {:disk_size_gib, m}
+      other -> other
+    end)
+  end
+end

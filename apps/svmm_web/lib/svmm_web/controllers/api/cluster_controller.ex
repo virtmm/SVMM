@@ -1,0 +1,73 @@
+defmodule SvmmWeb.API.ClusterController do
+  use SvmmWeb.API.Controller
+
+  alias Svmm.Inventory
+
+  def index(conn, _params) do
+    with :ok <- authorize(conn, :read) do
+      summaries = Map.new(Inventory.cluster_summaries(), &{&1.id, &1})
+
+      clusters =
+        Inventory.list_clusters()
+        |> visible(conn, & &1.id)
+        |> Enum.map(&Serializer.cluster(&1, summaries[&1.id]))
+
+      json(conn, %{clusters: clusters})
+    end
+  end
+
+  def show(conn, %{"id" => id}) do
+    with :ok <- authorize(conn, :read),
+         {:ok, cluster} <- visible_cluster(conn, id) do
+      summary = Enum.find(Inventory.cluster_summaries(), &(&1.id == id))
+      json(conn, %{cluster: Serializer.cluster(cluster, summary)})
+    end
+  end
+
+  def create(conn, %{"name" => name}) do
+    conn = audit(conn, "cluster.create", name)
+
+    with :ok <- authorize(conn, :admin),
+         {:ok, cluster} <- Inventory.create_cluster(name) |> map_error() do
+      conn |> put_status(201) |> json(%{cluster: Serializer.cluster(cluster)})
+    end
+  end
+
+  def create(_conn, _params), do: {:error, {:invalid, %{name: "is required"}}}
+
+  def update(conn, %{"id" => id, "name" => name}) do
+    conn = audit(conn, "cluster.rename", id, %{name: name})
+
+    with :ok <- authorize(conn, :admin),
+         {:ok, cluster} <- Inventory.rename_cluster(id, name) |> map_error() do
+      json(conn, %{cluster: Serializer.cluster(cluster)})
+    end
+  end
+
+  def update(_conn, _params), do: {:error, {:invalid, %{name: "is required"}}}
+
+  def delete(conn, %{"id" => id}) do
+    conn = audit(conn, "cluster.delete", id)
+
+    with :ok <- authorize(conn, :admin),
+         :ok <- Inventory.delete_cluster(id) |> map_error() do
+      send_resp(conn, 204, "")
+    end
+  end
+
+  defp visible_cluster(conn, id) do
+    case Inventory.get_cluster(id) do
+      nil ->
+        {:error, :not_found}
+
+      cluster ->
+        if Svmm.Auth.Policy.sees_cluster?(principal(conn), id),
+          do: {:ok, cluster},
+          else: {:error, :not_found}
+    end
+  end
+
+  defp map_error({:error, :blank_name}), do: {:error, {:invalid, %{name: "can't be blank"}}}
+  defp map_error({:error, :duplicate_name}), do: {:error, :conflict}
+  defp map_error(other), do: other
+end

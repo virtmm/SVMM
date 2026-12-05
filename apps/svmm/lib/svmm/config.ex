@@ -26,6 +26,11 @@ defmodule Svmm.Config do
     {"EKV_SHARDS", :ekv_shards},
     {"GRPC_PORT", :grpc_port},
     {"GRPC_ENABLED", :grpc_enabled},
+    # TLS of the agent channel (mTLS): on unless GRPC_TLS=false (development only). See Svmm.Grpc.TLS.
+    {"GRPC_TLS", :grpc_tls},
+    {"GRPC_TLS_CERT", :grpc_tls_cert},
+    {"GRPC_TLS_KEY", :grpc_tls_key},
+    {"GRPC_TLS_CA", :grpc_tls_ca},
     # Operator decision when a multi-member primary finds stale EKV data at
     # startup: "trust" or "wipe". Set for one start only. See Svmm.StaleStartup.
     {"EKV_STALE_STARTUP", :ekv_stale_startup}
@@ -152,6 +157,37 @@ defmodule Svmm.Config do
       _ ->
         true
     end
+  end
+
+  @default_pki_dir "/etc/svmm/pki"
+
+  @doc """
+  Whether the agent channel uses mutual TLS. On unless `GRPC_TLS` is `false`, `0` or `no`;
+  without the setting, `config :svmm, :grpc_tls_default` decides (true; the dev and test
+  environments turn it off).
+  """
+  @spec grpc_tls?(%{String.t() => String.t() | nil}) :: boolean()
+  def grpc_tls?(config) do
+    case config["GRPC_TLS"] do
+      nil -> Application.get_env(:svmm, :grpc_tls_default, true)
+      val when is_boolean(val) -> val
+      val when is_binary(val) -> String.downcase(String.trim(val)) not in ["false", "0", "no"]
+      _ -> true
+    end
+  end
+
+  @doc "The server certificate, its key and the CA that signs agent certificates."
+  @spec grpc_tls_files(%{String.t() => String.t() | nil}) :: %{
+          cert: String.t(),
+          key: String.t(),
+          ca: String.t()
+        }
+  def grpc_tls_files(config) do
+    %{
+      cert: config["GRPC_TLS_CERT"] || Path.join(@default_pki_dir, "server.crt"),
+      key: config["GRPC_TLS_KEY"] || Path.join(@default_pki_dir, "server.key"),
+      ca: config["GRPC_TLS_CA"] || Path.join(@default_pki_dir, "ca.crt")
+    }
   end
 
   @doc false
