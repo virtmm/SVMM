@@ -149,12 +149,18 @@ defmodule SvmmWeb.VmLive.Show do
     }
   end
 
+  defp check_source(sources, %{type: type, source: source}),
+    do: Svmm.NicSources.check(sources, type, source)
+
+  defp check_source(_sources, _params), do: :ok
+
   # `mac` is the NIC the request is about (nil to add one): it must be one of the VM's.
   defp submit_nic(socket, mac, params) do
     %{agent_id: agent_id, uuid: uuid, vm: vm, devices: devices} = socket.assigns
 
     with true <- vm.alive? and not socket.assigns.removed? and devices != :error,
          true <- mac == nil or Enum.any?(devices.interfaces, &(&1.mac == mac)),
+         :ok <- check_source(socket.assigns.nic_sources, params),
          {:ok, _} <-
            SvmmScheduler.submit(
              :change_interface,
@@ -162,6 +168,9 @@ defmodule SvmmWeb.VmLive.Show do
            ) do
       {:noreply, socket}
     else
+      {:error, message} when is_binary(message) ->
+        {:noreply, put_flash(socket, :error, "The interface is not valid: #{message}.")}
+
       {:error, :invalid_params} ->
         {:noreply,
          put_flash(socket, :error, "The interface is not valid: check the MAC and the network.")}
@@ -272,16 +281,14 @@ defmodule SvmmWeb.VmLive.Show do
       share?: Svmm.Capabilities.allowed?(caps, :shared_directories, type),
       share_reason: Svmm.Capabilities.reason(:shared_directories),
       buses: if(buses in [nil, []], do: ~w(virtio sata scsi), else: buses),
-      formats:
-        ((caps || %{})[:image_formats] || [])
-        |> Enum.filter(&(&1 in ~w(qcow2 raw)))
-        |> default_formats(),
+      formats: Svmm.Capabilities.volume_formats(caps),
       pools: for(%{resources: %{pools: pools}} <- [connection], p <- pools, do: p.name)
     }
   end
 
-  defp default_formats([]), do: ~w(qcow2 raw)
-  defp default_formats(formats), do: formats
+  # A running VM only takes disks on buses libvirt can hot-plug.
+  defp attachable_buses(buses, true), do: Enum.reject(buses, &(&1 in ~w(ide sata fdc)))
+  defp attachable_buses(buses, false), do: buses
 
   defp running?(vm), do: vm.alive? and vm.effective_state in [:running, :blocked, :paused]
 
@@ -639,6 +646,7 @@ defmodule SvmmWeb.VmLive.Show do
           :addresses,
           Svmm.Agents.VmAddresses.get(socket.assigns.agent_id, socket.assigns.uuid, now)
         )
+        |> assign(:nic_sources, Svmm.NicSources.for_agent(socket.assigns.agent_id))
         |> assign(:vnc_exposed, Svmm.VmDevices.vnc_exposed(vm.xml))
         |> assign(:iso_images, iso_images(vm))
         |> assign(:device_opts, device_opts(vm))
@@ -1046,7 +1054,7 @@ defmodule SvmmWeb.VmLive.Show do
         <.disk_add
           :if={@devices != :error and @operate? and @vm.alive? and @device_opts.disk?}
           id="vm-disk-add"
-          buses={@device_opts.buses}
+          buses={attachable_buses(@device_opts.buses, running?(@vm))}
           formats={@device_opts.formats}
           pools={@device_opts.pools}
         />
@@ -1085,6 +1093,7 @@ defmodule SvmmWeb.VmLive.Show do
           addresses={@addresses}
           manage={@vm.alive? and not @removed? and @operate?}
           add_form={@nic_form}
+          sources={@nic_sources}
         />
       </section>
 

@@ -27,6 +27,45 @@ defmodule Svmm.Capabilities do
 
   @features ~w(uefi tpm spice vnc snapshots external_snapshots shared_directories pxe add_disk)a
 
+  @volume_formats ~w(qcow2 raw)
+
+  @doc """
+  The volume and disk image formats to offer on a host: those of `qcow2` and `raw` that its
+  `qemu-img` reported. Both when the host did not say (older agents), so nothing is hidden for
+  want of information.
+  """
+  @spec volume_formats(map() | nil) :: [String.t()]
+  def volume_formats(caps) do
+    case Enum.filter(image_formats(caps), &(&1 in @volume_formats)) do
+      [] -> @volume_formats
+      formats -> formats
+    end
+  end
+
+  @doc """
+  `:ok`, or `{:error, message}` when the host reported its image formats and `format` is not
+  among them. An empty format (the agent's default) and a host that did not report always pass.
+  """
+  @spec check_format(map() | nil, String.t() | nil) :: :ok | {:error, String.t()}
+  def check_format(_caps, format) when format in [nil, ""], do: :ok
+
+  def check_format(caps, format) do
+    case image_formats(caps) do
+      [] ->
+        :ok
+
+      formats when is_list(formats) ->
+        if format in formats,
+          do: :ok,
+          else:
+            {:error,
+             "this host cannot use the #{format} format (it supports #{Enum.join(formats, ", ")})"}
+    end
+  end
+
+  defp image_formats(%{image_formats: formats}) when is_list(formats), do: formats
+  defp image_formats(_caps), do: []
+
   @doc "The features that have a gate."
   @spec features() :: [feature()]
   def features, do: @features

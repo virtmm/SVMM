@@ -209,4 +209,76 @@ defmodule Svmm.ClusterCheckTest do
     findings = ClusterCheck.check(hosts, [vm("web", "b", nic("network", "lan"))])
     assert hd(findings).severity == :error
   end
+
+  describe "duplicate addresses" do
+    defp mac_nic(mac),
+      do: "<interface type='network'><mac address='#{mac}'/><source network='n'/></interface>"
+
+    defp placed(vm, agent, uuid, extra \\ %{}),
+      do: Map.merge(vm, Map.merge(%{agent_id: agent, uuid: uuid}, extra))
+
+    test "one MAC in two VMs is a warning, whatever its case" do
+      hosts = [host("a", networks: [net("n")]), host("b", networks: [net("n")])]
+
+      vms = [
+        placed(vm("one", "a", mac_nic("52:54:00:AA:00:01")), "a-a", "1"),
+        placed(vm("two", "b", mac_nic("52:54:00:aa:00:01")), "a-b", "2"),
+        placed(vm("alone", "b", mac_nic("52:54:00:aa:00:02")), "a-b", "3")
+      ]
+
+      assert [%{severity: :warning, kind: :duplicate_mac, subject: "52:54:00:aa:00:01"} = f] =
+               Enum.filter(ClusterCheck.check(hosts, vms), &(&1.kind == :duplicate_mac))
+
+      assert f.message =~ "one, two"
+      assert Enum.sort(f.hosts) == ["a", "b"]
+    end
+
+    test "one IP in two VMs is a warning; loopback, link-local and session VMs are ignored" do
+      hosts = [host("a", networks: [net("n")])]
+
+      vms = [
+        placed(vm("one", "a", ""), "a-a", "1"),
+        placed(vm("two", "a", ""), "a-a", "2"),
+        placed(vm("sess", "a", ""), "a-s", "3", %{connection_type: :session}),
+        placed(vm("sess2", "a", ""), "a-s", "4", %{connection_type: :session})
+      ]
+
+      ips = %{
+        {"a-a", "1"} => ["10.0.0.5", "127.0.0.1", "fe80::1"],
+        {"a-a", "2"} => ["10.0.0.5", "127.0.0.1", "fe80::1"],
+        {"a-s", "3"} => ["10.0.2.15"],
+        {"a-s", "4"} => ["10.0.2.15"]
+      }
+
+      assert [%{kind: :duplicate_ip, subject: "10.0.0.5", message: msg}] =
+               ClusterCheck.check(hosts, vms, ips: ips)
+
+      assert msg =~ "one, two"
+      assert ClusterCheck.check(hosts, vms) == []
+    end
+  end
+
+  describe "pool over-commit" do
+    @gib 1_073_741_824
+
+    test "volumes adding up to more than the capacity are a warning, only for listed pools" do
+      hosts = [
+        host("a", pools: [pool("fast", capacity: 100 * @gib, available: 90 * @gib)]),
+        host("b", pools: [pool("fast", capacity: 100 * @gib, available: 90 * @gib)])
+      ]
+
+      vols = [%{capacity_bytes: 80 * @gib}, %{capacity_bytes: 60 * @gib}]
+
+      findings = ClusterCheck.check(hosts, [], volumes: %{{"a-a", "fast"} => vols})
+
+      assert [%{kind: :pool_overcommit, severity: :warning, hosts: ["a"], message: msg}] =
+               Enum.filter(findings, &(&1.kind == :pool_overcommit))
+
+      assert msg =~ "140.0 GiB for a capacity of 100.0 GiB"
+
+      ok = [%{capacity_bytes: 50 * @gib}]
+      assert ClusterCheck.check(hosts, [], volumes: %{{"a-a", "fast"} => ok}) == []
+      assert ClusterCheck.check(hosts, []) == []
+    end
+  end
 end

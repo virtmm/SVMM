@@ -9,7 +9,7 @@ defmodule SvmmWeb.API.DiskController do
     with :ok <- authorize(conn, :view),
          {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
          {:ok, %{disks: disks}} <- Svmm.VmDevices.parse(vm.xml) do
-      json(conn, %{disks: disks})
+      json(conn, %{disks: Serializer.devices(disks)})
     else
       {:error, :invalid_xml} -> {:error, {:invalid, %{xml: "the VM's XML could not be read"}}}
       other -> other
@@ -42,6 +42,7 @@ defmodule SvmmWeb.API.DiskController do
          {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
          :ok <- known_disk(vm, op, target),
          {:ok, command} <- command(params, op, target),
+         :ok <- check_format(agent_id, command[:format]),
          {:ok, sent} <-
            SvmmScheduler.submit(
              :change_disk,

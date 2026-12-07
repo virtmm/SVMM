@@ -187,6 +187,14 @@ defmodule SvmmWeb.APITest do
       body = json_response(call(conn, :get, "/api/v1/clusters/#{ctx.a.id}/checks", secret), 200)
       assert is_list(body["checks"])
       assert call(conn, :get, "/api/v1/clusters/#{ctx.b.id}/checks", secret).status == 404
+
+      res = json_response(call(conn, :get, "/api/v1/clusters/#{ctx.a.id}/resources", secret), 200)
+
+      assert [%{"uuid" => _, "reported" => _} | _] =
+               Enum.map(res["hosts"], &Map.take(&1, ["uuid", "reported"]))
+
+      assert is_list(res["networks"]) and is_list(res["pools"])
+      assert call(conn, :get, "/api/v1/clusters/#{ctx.b.id}/resources", secret).status == 404
     end
 
     test "an operator sees only the VMs of their clusters", %{conn: conn, users: u} = ctx do
@@ -331,13 +339,17 @@ defmodule SvmmWeb.APITest do
       body = json_response(call(conn, :get, base, secret), 200)
       assert [%{"mac" => ^mac, "type" => "network", "model" => "virtio"}] = body["interfaces"]
 
+      # The host reported its networks: a bridge it does not have is refused.
       assert call(conn, :post, base, secret, %{"type" => "bridge", "source" => "br0"}).status ==
+               422
+
+      assert call(conn, :post, base, secret, %{"type" => "bridge", "source" => "virbr9"}).status ==
                202
 
       assert_receive {:sent, _,
                       %{
                         action: :change_interface,
-                        params: %{op: :add, type: "bridge", source: "br0"}
+                        params: %{op: :add, type: "bridge", source: "virbr9"}
                       }}
 
       assert call(conn, :patch, base <> "/" <> mac, secret, %{
@@ -378,13 +390,18 @@ defmodule SvmmWeb.APITest do
       vm = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}"
 
       body = json_response(call(conn, :get, vm <> "/disks", secret), 200)
-      assert [%{"target" => "vda"}, %{"target" => "sda"}] = body["disks"]
+
+      assert [
+               %{"target" => "vda", "readonly" => false},
+               %{"target" => "sda", "shareable" => false}
+             ] = body["disks"]
 
       assert [] =
                json_response(call(conn, :get, vm <> "/filesystems", secret), 200)["filesystems"]
 
       assert call(conn, :post, vm <> "/disks", secret, %{
                "pool" => "images",
+               "volume" => "new.qcow2",
                "size_bytes" => 1_073_741_824,
                "format" => "qcow2"
              }).status == 202
@@ -392,7 +409,12 @@ defmodule SvmmWeb.APITest do
       assert_receive {:sent, _,
                       %{
                         action: :change_disk,
-                        params: %{op: :add, pool: "images", size_bytes: 1_073_741_824}
+                        params: %{
+                          op: :add,
+                          pool: "images",
+                          volume: "new.qcow2",
+                          size_bytes: 1_073_741_824
+                        }
                       }}
 
       assert call(conn, :patch, vm <> "/disks/vda", secret, %{
@@ -438,6 +460,56 @@ defmodule SvmmWeb.APITest do
       refute_receive {:sent, _, _}
     end
 
+    test "volumes and disks: a format the host does not support is refused",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+      pools = "/api/v1/connections/#{ctx.vm_a.agent}/pools/images/volumes"
+
+      send_event(ctx.vm_a.agent, :registration, %{
+        connection_type: :system,
+        user: "",
+        agent_version: "0.2.0",
+        host: %{
+          uuid: ctx.vm_a.host,
+          hostname: "kvm",
+          os: %{},
+          cpu_model: "x",
+          cpu_count: 1,
+          capabilities: %{image_formats: ["raw"]}
+        }
+      })
+
+      body =
+        json_response(
+          call(conn, :post, pools, secret, %{
+            "name" => "q",
+            "format" => "qcow2",
+            "capacity_bytes" => 1
+          }),
+          422
+        )
+
+      assert body["error"]["fields"]["format"] =~ "supports raw"
+
+      disks = "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}/disks"
+
+      assert call(conn, :post, disks, secret, %{
+               "pool" => "images",
+               "size_bytes" => 1,
+               "format" => "qcow2"
+             }).status ==
+               422
+
+      assert call(conn, :post, pools, secret, %{
+               "name" => "r",
+               "format" => "raw",
+               "capacity_bytes" => 1
+             }).status == 202
+
+      assert call(conn, :post, pools, secret, %{"name" => "s", "capacity_bytes" => 1}).status ==
+               202
+    end
+
     test "volumes: create, resize and clone", %{conn: conn, users: u} = ctx do
       secret = token(u, "admin")
       pools = "/api/v1/connections/#{ctx.vm_a.agent}/pools/images/volumes"
@@ -472,6 +544,27 @@ defmodule SvmmWeb.APITest do
                "name" => "x",
                "capacity_bytes" => 1
              }).status == 403
+    end
+
+    test "a session connection cannot have virtual networks", %{conn: conn, users: u} do
+      send_event("session-agent", :registration, %{
+        connection_type: :session,
+        user: "ana",
+        agent_version: "0.2.0",
+        host: %{uuid: "session-host", hostname: "kvm-s", os: %{}, cpu_model: "x", cpu_count: 1}
+      })
+
+      body = %{"name" => "isol", "mode" => "isolated", "address" => "10.9.0.1/24"}
+
+      assert call(
+               conn,
+               :post,
+               "/api/v1/connections/session-agent/networks",
+               token(u, "admin"),
+               body
+             ).status == 422
+
+      refute_receive {:sent, _, _}
     end
 
     test "virtual networks: create and act, scoped and checked", %{conn: conn, users: u} = ctx do
@@ -834,6 +927,94 @@ defmodule SvmmWeb.APITest do
       entries = json_response(call(conn, :get, "/api/v1/audit", admin), 200)["entries"]
       refute inspect(entries) =~ "hunter2-long"
       refute inspect(entries) =~ admin
+    end
+  end
+
+  describe "fencing" do
+    setup %{vm_a: vm} do
+      on_exit(fn -> Svmm.Fencing.delete(vm.host) end)
+      SvmmWeb.FencingStub.install()
+      :ok
+    end
+
+    test "an admin configures it, reads the state and powers the host", %{
+      conn: conn,
+      users: u,
+      vm_a: vm
+    } do
+      secret = token(u, "admin")
+      base = "/api/v1/hosts/#{vm.host}/fencing"
+
+      assert json_response(call(conn, :get, base, secret), 200) == %{"fencing" => nil}
+      assert call(conn, :get, base <> "/power", secret).status == 409
+      assert call(conn, :post, base <> "/power", secret, %{"action" => "off"}).status == 409
+
+      body =
+        json_response(
+          call(conn, :put, base, secret, %{
+            "kind" => "redfish",
+            "address" => "bmc.example",
+            "username" => "root",
+            "password" => "s3cret"
+          }),
+          200
+        )
+
+      assert %{"kind" => "redfish", "password_set" => true} = body["fencing"]
+      refute inspect(body) =~ "s3cret"
+      refute inspect(json_response(call(conn, :get, base, secret), 200)) =~ "s3cret"
+
+      assert json_response(call(conn, :get, base <> "/power", secret), 200) == %{"power" => "on"}
+
+      assert json_response(call(conn, :post, base <> "/power", secret, %{"action" => "off"}), 200)[
+               "power"
+             ]["accepted"]
+
+      assert_receive {:redfish_reset, "ForceOff"}
+
+      assert call(conn, :post, base <> "/power", secret, %{"action" => "explode"}).status == 422
+
+      assert call(conn, :put, base, secret, %{"kind" => "x", "address" => "-x y"}).status == 422
+
+      # The audit trail names what was done, never the password.
+      entries = json_response(call(conn, :get, "/api/v1/audit", secret), 200)["entries"]
+      assert Enum.any?(entries, &(&1["action"] == "fencing.off"))
+      refute inspect(entries) =~ "s3cret"
+
+      assert call(conn, :delete, base, secret).status == 204
+      assert json_response(call(conn, :get, base, secret), 200) == %{"fencing" => nil}
+    end
+
+    test "only an admin may use it", %{conn: conn, users: u, vm_a: vm} do
+      base = "/api/v1/hosts/#{vm.host}/fencing"
+
+      for role <- ["viewer", "power_user"] do
+        secret = token(u, role)
+        assert call(conn, :get, base, secret).status == 403
+        assert call(conn, :put, base, secret, %{"kind" => "redfish"}).status == 403
+        assert call(conn, :post, base <> "/power", secret, %{"action" => "off"}).status == 403
+      end
+
+      refute_received {:redfish_reset, _}
+    end
+
+    test "an unreachable controller is a 502", %{conn: conn, users: u, vm_a: vm} do
+      secret = token(u, "admin")
+      base = "/api/v1/hosts/#{vm.host}/fencing"
+
+      call(conn, :put, base, secret, %{
+        "kind" => "ipmi",
+        "address" => "10.0.0.1",
+        "username" => "root",
+        "password" => "pw"
+      })
+
+      Application.put_env(:svmm, :fencing_ipmitool, nil)
+      on_exit(fn -> Application.delete_env(:svmm, :fencing_ipmitool) end)
+
+      resp = call(conn, :get, base <> "/power", secret)
+      assert resp.status == 502
+      assert json_response(resp, 502)["error"]["message"] =~ "ipmitool"
     end
   end
 end

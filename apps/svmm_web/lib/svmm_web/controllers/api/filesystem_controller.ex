@@ -6,7 +6,7 @@ defmodule SvmmWeb.API.FilesystemController do
     with :ok <- authorize(conn, :view),
          {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
          {:ok, %{filesystems: filesystems}} <- Svmm.VmDevices.parse(vm.xml) do
-      json(conn, %{filesystems: filesystems})
+      json(conn, %{filesystems: Serializer.devices(filesystems)})
     else
       {:error, :invalid_xml} -> {:error, {:invalid, %{xml: "the VM's XML could not be read"}}}
       other -> other

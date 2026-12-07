@@ -41,15 +41,59 @@ defmodule Svmm.ClusterCheck do
   @spec for_cluster(String.t(), DateTime.t()) :: [finding()]
   def for_cluster(cluster_id, now \\ DateTime.utc_now()) do
     hosts = Enum.filter(Inventory.list_hosts(now), &(&1.cluster_id == cluster_id))
+    run(hosts, now)
+  end
+
+  @storage_kinds [:pool_space, :pool_overcommit, :pool_inactive]
+
+  @doc """
+  The storage findings of one host (pools that are nearly full, over-committed or inactive), for
+  the host's own page. `[]` for an unknown host.
+  """
+  @spec for_host(String.t(), DateTime.t()) :: [finding()]
+  def for_host(host_uuid, now \\ DateTime.utc_now()) do
+    case Inventory.get_host(host_uuid, now) do
+      nil -> []
+      host -> host |> List.wrap() |> run(now) |> Enum.filter(&(&1.kind in @storage_kinds))
+    end
+  end
+
+  defp run(hosts, now) do
     uuids = MapSet.new(hosts, & &1.uuid)
     vms = Enum.filter(Inventory.list_vms(now), &MapSet.member?(uuids, &1.host_uuid))
-    check(hosts, vms)
+    check(hosts, vms, runtime(hosts, vms, now))
+  end
+
+  defp runtime(hosts, vms, now) do
+    ips =
+      Map.new(
+        vms,
+        &{{&1.agent_id, &1.uuid}, Svmm.Agents.VmAddresses.ips(&1.agent_id, &1.uuid, now)}
+      )
+
+    volumes =
+      for h <- Enum.map(hosts, &host_view/1),
+          h.reported?,
+          p <- h.pools,
+          %{volumes: vols} <- [Svmm.Agents.PoolVolumes.get(h.agent_id, p.name)],
+          into: %{},
+          do: {{h.agent_id, p.name}, vols}
+
+    [ips: ips, volumes: volumes]
   end
 
   @doc "The findings for these host and VM views (see `Svmm.Inventory`)."
-  @spec check([map()], [map()]) :: [finding()]
-  def check(hosts, vms) do
-    views = Enum.map(hosts, &view/1)
+  @typedoc """
+  What only the runtime knows: `ips` (`{agent_id, vm_uuid}` => the addresses the guest reported) and
+  `volumes` (`{agent_id, pool}` => the volumes listed so far, see `Svmm.Agents.PoolVolumes`).
+  """
+  @type runtime :: [ips: map(), volumes: map()]
+
+  @spec check([map()], [map()], runtime()) :: [finding()]
+  def check(hosts, vms, runtime \\ []) do
+    ips = Keyword.get(runtime, :ips, %{})
+    volumes = Keyword.get(runtime, :volumes, %{})
+    views = Enum.map(hosts, &host_view/1)
     reported = Enum.filter(views, & &1.reported?)
     uses = vm_uses(vms)
 
@@ -57,7 +101,10 @@ defmodule Svmm.ClusterCheck do
        network_findings(reported, uses) ++
        bridge_findings(reported, uses) ++
        pool_findings(reported) ++
-       local_storage_findings(reported, uses))
+       overcommit_findings(reported, volumes) ++
+       local_storage_findings(reported, uses) ++
+       duplicate_mac_findings(uses) ++
+       duplicate_ip_findings(vms, ips))
     |> Enum.sort_by(&{severity_rank(&1.severity), &1.kind, &1.subject})
   end
 
@@ -67,7 +114,12 @@ defmodule Svmm.ClusterCheck do
 
   # --- what each host reports ---
 
-  defp view(host) do
+  @doc """
+  What a host reported through its system connection: `%{uuid, name, alive?, reported?, agent_id,
+  networks, pools, interfaces}`. A host that has not reported has `reported?: false` and no lists.
+  """
+  @spec host_view(map()) :: map()
+  def host_view(host) do
     conn =
       host.connections
       |> Enum.filter(&(&1.connection_type == :system and &1.resources != nil))
@@ -79,6 +131,7 @@ defmodule Svmm.ClusterCheck do
     %{
       uuid: host.uuid,
       name: host_name(host),
+      agent_id: conn && conn.agent_id,
       alive?: host.alive?,
       reported?: conn != nil,
       networks: Map.get(res, :networks, []),
@@ -108,7 +161,7 @@ defmodule Svmm.ClusterCheck do
 
   # --- what the VMs use ---
 
-  # %{vm, host, networks: [name], bridges: [name], disks: [path]}
+  # %{vm, macs, networks: [name], bridges: [name], disks: [path]}
   defp vm_uses(vms) do
     Enum.map(vms, fn vm ->
       {nics, disks} =
@@ -119,12 +172,68 @@ defmodule Svmm.ClusterCheck do
 
       %{
         vm: vm,
+        macs: for(n <- nics, n.mac not in [nil, ""], do: String.downcase(n.mac)),
         networks: for(n <- nics, n.type == "network", n.source != "", do: n.source),
         bridges: for(n <- nics, n.type == "bridge", n.source != "", do: n.source),
         disks: for(d <- disks, d.source != "", do: d.source)
       }
     end)
   end
+
+  # --- addresses ---
+
+  # Two VMs with one MAC on the same layer 2 network lose packets. Whether they share a network
+  # is not known here, so this is a warning to look at, not an error.
+  defp duplicate_mac_findings(uses) do
+    uses
+    |> Enum.flat_map(fn u -> for mac <- u.macs, do: {mac, u.vm} end)
+    |> clashes()
+    |> Enum.map(fn {mac, vms} ->
+      finding(
+        :warning,
+        :duplicate_mac,
+        mac,
+        "MAC #{mac} is used by #{vm_names(vms)}.",
+        vms |> Enum.map(& &1.host_uuid) |> Enum.uniq()
+      )
+    end)
+  end
+
+  # IPs the guests reported. A session connection's user-mode network is private to its VM, and
+  # loopback and link-local addresses repeat everywhere: neither counts.
+  defp duplicate_ip_findings(vms, ips) do
+    vms
+    |> Enum.reject(&(Map.get(&1, :connection_type) == :session))
+    |> Enum.flat_map(fn vm ->
+      for ip <- Map.get(ips, {vm[:agent_id], vm[:uuid]}, []), routable?(ip), do: {ip, vm}
+    end)
+    |> clashes()
+    |> Enum.map(fn {ip, vms} ->
+      finding(
+        :warning,
+        :duplicate_ip,
+        ip,
+        "Address #{ip} is reported by #{vm_names(vms)}.",
+        vms |> Enum.map(& &1.host_uuid) |> Enum.uniq()
+      )
+    end)
+  end
+
+  # [{key, vm}] -> [{key, [vm, ...]}] for the keys of two or more different VMs.
+  defp clashes(pairs) do
+    pairs
+    |> Enum.uniq_by(fn {key, vm} -> {key, vm[:agent_id], vm[:uuid]} end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.filter(fn {_key, vms} -> length(vms) > 1 end)
+    |> Enum.sort_by(&elem(&1, 0))
+  end
+
+  defp routable?(ip) do
+    not (String.starts_with?(ip, ["127.", "169.254."]) or String.downcase(ip) in ["::1"] or
+           String.starts_with?(String.downcase(ip), "fe80:"))
+  end
+
+  defp vm_names(vms), do: vms |> Enum.map(& &1.name) |> Enum.sort() |> Enum.join(", ")
 
   # --- virtual networks ---
 
@@ -358,6 +467,29 @@ defmodule Svmm.ClusterCheck do
       do: pool_free(name, v, avail / cap),
       else: []
   end
+
+  # Thin images (qcow2, sparse raw) can add up to more than the pool holds: the pool is fine
+  # until the guests fill their disks. Only volumes already listed count (see
+  # `Svmm.Agents.PoolVolumes`), so a pool nobody opened is not judged.
+  defp overcommit_findings(views, volumes) do
+    for v <- views,
+        p <- v.pools,
+        cap = Map.get(p, :capacity_bytes),
+        is_number(cap) and cap > 0,
+        vols = Map.get(volumes, {v.agent_id, p.name}, []),
+        promised = vols |> Enum.map(& &1.capacity_bytes) |> Enum.sum(),
+        promised > cap do
+      finding(
+        :warning,
+        :pool_overcommit,
+        p.name,
+        "Storage pool #{p.name} on #{v.name} is over-committed: its volumes add up to #{gib(promised)} GiB for a capacity of #{gib(cap)} GiB (#{round(promised / cap * 100)}%). It fills up if the guests use their disks.",
+        [v.uuid]
+      )
+    end
+  end
+
+  defp gib(bytes), do: Float.round(bytes / 1_073_741_824, 1)
 
   defp pool_free(name, v, free) do
     cond do

@@ -83,6 +83,9 @@ if config_env() == :prod do
     # The bind address comes from LISTEN_IP (see the top of this file).
     secret_key_base: secret_key_base
 
+  # The same secret encrypts the BMC passwords of the fencing settings.
+  config :svmm, secret_key_base: secret_key_base
+
   # A release has no `mix phx.server`: start the endpoint (only a primary has one).
   config :svmm_web, SvmmWeb.Endpoint, server: true
 

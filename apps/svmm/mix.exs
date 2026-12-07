@@ -43,7 +43,8 @@ defmodule Svmm.MixProject do
       {:libcluster, "~> 3.4"},
       {:phoenix_pubsub, "~> 2.1"},
       {:durable_server, "~> 0.1.4"},
-      {:ekv, "~> 0.4.0"}
+      {:ekv, "~> 0.4.0"},
+      {:req, "~> 0.5"}
     ]
   end
 

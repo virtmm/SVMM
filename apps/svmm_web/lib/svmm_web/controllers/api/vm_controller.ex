@@ -12,6 +12,7 @@ defmodule SvmmWeb.API.VmController do
       vms =
         Inventory.list_vms()
         |> visible(conn, & &1.cluster_id)
+        |> search(params["q"])
         |> filter(:cluster_id, params["cluster_id"])
         |> filter(:host_uuid, params["host_uuid"])
         |> filter(:effective_state, params["state"] && String.to_existing_atom(params["state"]))
@@ -34,7 +35,7 @@ defmodule SvmmWeb.API.VmController do
 
   @doc """
   Creates a VM: `{"vm": {name, memory_mib, vcpus, disk_kind, disk_size_gib, ...}}` or
-  `{"xml": "<domain>..."}`, with optional `host_uuid`, `cluster_id` and `start`. Answers 202
+  `{"xml": "<domain>..."}`, with optional `host_uuid` (and `agent_id`, to use that host's session connection), `cluster_id` and `start`. Answers 202
   with the command; its result has the new VM's uuid.
   """
   def create(conn, params) do
@@ -132,6 +133,12 @@ defmodule SvmmWeb.API.VmController do
 
   # --- helpers ---
 
+  # `q`: part of the name, UUID, an IP address or a MAC.
+  defp search(vms, q) when is_binary(q) and q != "",
+    do: Svmm.Inventory.Query.vms(vms, %{"q" => q})
+
+  defp search(vms, _q), do: vms
+
   defp filter(vms, _field, nil), do: vms
   defp filter(vms, field, value), do: Enum.filter(vms, &(Map.get(&1, field) == value))
 
@@ -176,6 +183,12 @@ defmodule SvmmWeb.API.VmController do
 
   # Where the VM may go: what the caller names must be theirs, and a caller limited to some
   # clusters never lets the scheduler pick outside them.
+  # `agent_id` picks the connection of the host (the system one is used otherwise).
+  defp agent_pin(%{"agent_id" => agent_id}) when is_binary(agent_id) and agent_id != "",
+    do: [agent_id: agent_id]
+
+  defp agent_pin(_params), do: []
+
   defp placement(conn, params) do
     p = principal(conn)
     host = params["host_uuid"]
@@ -184,7 +197,7 @@ defmodule SvmmWeb.API.VmController do
     cond do
       is_binary(host) and host != "" ->
         case fetch_host(conn, host) do
-          {:ok, _} -> {:ok, [host_uuid: host]}
+          {:ok, _} -> {:ok, [host_uuid: host] ++ agent_pin(params)}
           _ -> {:error, {:invalid, %{host_uuid: "unknown host"}}}
         end
 

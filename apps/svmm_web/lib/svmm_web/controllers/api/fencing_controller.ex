@@ -1,0 +1,82 @@
+defmodule SvmmWeb.API.FencingController do
+  @moduledoc """
+  Fencing of a host through its management controller (`Svmm.Fencing`). Admin only: whoever
+  can power a host off can stop every VM on it, and the settings hold a BMC credential (which
+  is never returned).
+  """
+  use SvmmWeb.API.Controller
+
+  alias Svmm.Fencing
+
+  @doc "The settings of a host (`fencing` is null when there are none), without the password."
+  def show(conn, %{"uuid" => uuid}) do
+    with :ok <- authorize(conn, :admin),
+         {:ok, _host} <- fetch_host(conn, uuid) do
+      json(conn, %{fencing: Fencing.get(uuid)})
+    end
+  end
+
+  @doc """
+  Saves the settings: `{"kind": "redfish"|"ipmi", "address", "username", "password", "verify_tls"}`.
+  An empty `password` keeps the stored one.
+  """
+  def update(conn, %{"uuid" => uuid} = params) do
+    conn = audit(conn, "fencing.configure", uuid, Map.take(params, ~w(kind address username)))
+
+    with :ok <- authorize(conn, :admin),
+         {:ok, _host} <- fetch_host(conn, uuid),
+         {:ok, settings} <- Fencing.put(uuid, params) |> invalid() do
+      json(conn, %{fencing: settings})
+    end
+  end
+
+  def delete(conn, %{"uuid" => uuid}) do
+    conn = audit(conn, "fencing.remove", uuid)
+
+    with :ok <- authorize(conn, :admin),
+         {:ok, _host} <- fetch_host(conn, uuid),
+         :ok <- Fencing.delete(uuid) do
+      send_resp(conn, 204, "")
+    end
+  end
+
+  @doc "Asks the controller for the power state of the host."
+  def power_status(conn, %{"uuid" => uuid}) do
+    with :ok <- authorize(conn, :admin),
+         {:ok, _host} <- fetch_host(conn, uuid),
+         {:ok, state} <- Fencing.status(uuid) |> failed() do
+      json(conn, %{power: to_string(state)})
+    end
+  end
+
+  @doc """
+  Powers the host: `{"action": "on" | "off" | "reset" | "cycle"}`. `off` and `reset` are hard
+  (the host is not shut down first). Answers 200 when the controller accepted it.
+  """
+  def power(conn, %{"uuid" => uuid, "action" => action}) do
+    conn = audit(conn, "fencing.#{action}", uuid)
+
+    with :ok <- authorize(conn, :admin),
+         {:ok, _host} <- fetch_host(conn, uuid),
+         {:ok, action} <- action_atom(action),
+         :ok <- Fencing.power(uuid, action) |> failed() do
+      json(conn, %{power: %{action: to_string(action), accepted: true}})
+    end
+  end
+
+  def power(_conn, _params),
+    do: {:error, {:invalid, %{action: "one of " <> Enum.join(Fencing.actions(), ", ")}}}
+
+  defp action_atom(name) do
+    case Enum.find(Fencing.actions(), &(Atom.to_string(&1) == name)) do
+      nil -> {:error, {:invalid, %{action: "one of " <> Enum.join(Fencing.actions(), ", ")}}}
+      action -> {:ok, action}
+    end
+  end
+
+  defp invalid({:ok, _} = ok), do: ok
+  defp invalid({:error, fields}), do: {:error, {:invalid, fields}}
+
+  defp failed({:error, reason}), do: {:error, {:fencing, reason}}
+  defp failed(other), do: other
+end

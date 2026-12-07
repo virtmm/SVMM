@@ -143,7 +143,7 @@ defmodule SvmmWeb.VmLive.Index do
             id="f_q"
             name="filters[q]"
             value={@filters["q"]}
-            placeholder="Name or UUID"
+            placeholder="Name, UUID, IP or MAC"
             phx-debounce="300"
             class="mt-1 rounded-lg border border-base-300 bg-base-100 px-3 py-1.5 text-sm"
           />

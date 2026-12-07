@@ -80,3 +80,6 @@ config :phoenix, :stacktrace_depth, 20
 
 # Development: plain gRPC so `svmm-agent -insecure` works. Production defaults to mutual TLS.
 config :svmm, grpc_tls_default: false
+
+# Encrypts the BMC passwords of the fencing settings (a release uses SECRET_KEY_BASE).
+config :svmm, secret_key_base: "evpTUARFe9/gO9iBLHnVBNHOy6pQZpgTRKo2BbBp9hJnP545LzqxdDRMHHZTK4U4"

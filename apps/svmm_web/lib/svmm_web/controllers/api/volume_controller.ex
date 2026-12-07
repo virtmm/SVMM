@@ -43,6 +43,7 @@ defmodule SvmmWeb.API.VolumeController do
 
     with :ok <- authorize(conn, :manage),
          {:ok, _connection} <- pool_of(conn, agent_id, pool),
+         :ok <- check_format(agent_id, params["format"]),
          {:ok, sent} <-
            SvmmScheduler.submit(:change_volume, %{
              agent_id: agent_id,

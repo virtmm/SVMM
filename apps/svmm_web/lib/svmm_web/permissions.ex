@@ -42,7 +42,7 @@ defmodule SvmmWeb.Permissions do
 
   @admin_events %{
     SvmmWeb.ClusterLive.Index => ~w(create edit cancel_edit rename delete),
-    SvmmWeb.HostLive.Show => ~w(assign),
+    SvmmWeb.HostLive.Show => ~w(assign fencing_save fencing_remove fencing_status fencing_power),
     SvmmWeb.UserLive.Index => :all
   }
 
@@ -54,7 +54,7 @@ defmodule SvmmWeb.Permissions do
   @self_audited [SvmmWeb.AccountLive.Tokens, SvmmWeb.AccountLive.Password, SvmmWeb.UserLive.Index]
 
   # Parameters that are safe to keep in the audit trail.
-  @safe_keys ~w(uuid agent agent_id name op pool mac target username id role action type source size_bytes format)
+  @safe_keys ~w(uuid agent agent_id name op pool mac target username id role action type source size_bytes format kind address)
 
   @doc "The permission a page needs, or `nil` for a page this table does not know."
   @spec page(module()) :: atom() | nil

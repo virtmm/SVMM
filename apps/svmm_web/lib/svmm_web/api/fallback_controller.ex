@@ -26,6 +26,13 @@ defmodule SvmmWeb.API.FallbackController do
   def call(conn, {:error, :invalid_state}),
     do: error(conn, 409, "invalid_state", "Not possible in the VM's current state.")
 
+  def call(conn, {:error, {:fencing, :not_configured = reason}}),
+    do: error(conn, 409, "not_configured", Svmm.Fencing.describe(reason))
+
+  # The controller (BMC) did not do it: not our error, not the caller's.
+  def call(conn, {:error, {:fencing, reason}}),
+    do: error(conn, 502, "fencing_failed", Svmm.Fencing.describe(reason))
+
   def call(conn, {:error, reason})
       when reason in [:host_offline, :not_connected, :no_transport, :no_host_available],
       do: error(conn, 503, "unavailable", "The host or its agent is not available (#{reason}).")

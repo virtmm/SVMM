@@ -155,12 +155,16 @@ defmodule SvmmWeb.DeviceComponents do
         class="mt-3 flex flex-wrap items-end gap-3"
       >
         <.select name="disk[pool]" label="Pool" value="" options={["" | @pools]} id={"#{@id}-pool"} />
-        <.text name="disk[volume]" label="Existing volume" id={"#{@id}-volume"} />
+        <.text
+          name="disk[volume]"
+          label="Volume (existing, or the name of a new one)"
+          id={"#{@id}-volume"}
+        />
         <.text name="disk[path]" label="or image path" id={"#{@id}-path"} mono />
-        <.text name="disk[size_gb]" label="or new, size (GiB)" id={"#{@id}-size"} />
+        <.text name="disk[size_gb]" label="Size (GiB), a new volume only" id={"#{@id}-size"} />
         <.select
           name="disk[format]"
-          label="Format of a new one"
+          label="Format of a new volume"
           value="qcow2"
           options={@formats}
           id={"#{@id}-format"}
@@ -181,8 +185,8 @@ defmodule SvmmWeb.DeviceComponents do
           Add disk
         </button>
         <p class="basis-full text-xs text-base-content/60">
-          Give exactly one of: a volume of the pool, an image path, or a size for a new image in the pool.
-          Applies to the running VM and its saved definition.
+          Give a pool and a volume name (with a size to create it), or an image path alone.
+          Applies to the running VM and its saved definition (a running VM only takes virtio, scsi and usb disks).
         </p>
       </.form>
     </details>

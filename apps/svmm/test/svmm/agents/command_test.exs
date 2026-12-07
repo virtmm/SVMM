@@ -310,7 +310,12 @@ defmodule Svmm.Agents.CommandTest do
                Command.build(
                  "c",
                  :change_disk,
-                 Map.merge(vm, %{op: :add, pool: "p", size_bytes: 1_073_741_824})
+                 Map.merge(vm, %{
+                   op: :add,
+                   pool: "p",
+                   volume: "n.qcow2",
+                   size_bytes: 1_073_741_824
+                 })
                )
 
       assert {:ok, %{params: %{op: :edit, target: "vda", cache: "none", readonly: true}}} =
@@ -322,6 +327,7 @@ defmodule Svmm.Agents.CommandTest do
 
       for bad <- [
             %{op: :add},
+            %{op: :add, pool: "p", size_bytes: 1_073_741_824},
             %{op: :add, path: "/i/a", volume: "v", pool: "p"},
             %{op: :add, volume: "v"},
             %{op: :edit},
@@ -369,6 +375,15 @@ defmodule Svmm.Agents.CommandTest do
                  name: "v.qcow2",
                  format: "qcow2",
                  capacity_bytes: 1024
+               })
+
+      assert {:ok, %{params: %{backing: "base.qcow2"}}} =
+               Command.build("c", :change_volume, %{
+                 op: :create,
+                 pool: "p",
+                 name: "v",
+                 capacity_bytes: 1,
+                 backing: "base.qcow2"
                })
 
       assert {:ok, %{params: %{op: :clone, new_name: "w.qcow2", new_pool: "q"}}} =

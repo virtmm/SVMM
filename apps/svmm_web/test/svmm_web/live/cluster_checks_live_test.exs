@@ -94,4 +94,22 @@ defmodule SvmmWeb.ClusterChecksLiveTest do
     assert {:error, {:live_redirect, %{to: "/clusters"}}} =
              live(conn, ~p"/clusters/does-not-exist")
   end
+
+  test "the cluster page shows networks and pools by host", %{conn: conn, n: n} do
+    {:ok, cluster} = Inventory.create_cluster("Matrix #{n}")
+    a = "ck-host-ma-#{n}"
+    b = "ck-host-mb-#{n}"
+    register("ck-agent-ma-#{n}", a, [net("lan"), net("dmz")])
+    register("ck-agent-mb-#{n}", b, [net("lan")])
+    :ok = Inventory.assign_host(a, cluster.id)
+    :ok = Inventory.assign_host(b, cluster.id)
+
+    {:ok, view, _} = live(conn, ~p"/clusters/#{cluster.id}")
+
+    assert has_element?(view, "#cluster-networks-table")
+    assert has_element?(view, "#cluster-network-lan-#{a}", "active")
+    assert has_element?(view, "#cluster-network-dmz-#{a}", "active")
+    assert has_element?(view, "#cluster-network-dmz-#{b}", "missing")
+    assert has_element?(view, "#cluster-pools-empty")
+  end
 end

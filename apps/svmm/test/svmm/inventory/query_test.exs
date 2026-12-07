@@ -161,4 +161,30 @@ defmodule Svmm.Inventory.QueryTest do
              ]
     end
   end
+
+  describe "search by address" do
+    test "q also finds a VM by a reported IP address or a MAC" do
+      agent = "query-agent-#{System.unique_integer([:positive])}"
+
+      :ok =
+        Svmm.Agents.VmAddresses.put(agent, %{
+          vms: [%{vm_uuid: "v1", interfaces: [%{addresses: [%{ip: "10.1.2.3"}]}]}]
+        })
+
+      xml =
+        "<domain><devices><interface type='network'><mac address='52:54:00:AB:CD:EF'/></interface></devices></domain>"
+
+      views = [
+        vm("v1", "alpha", %{agent_id: agent, xml: "<domain/>"}),
+        vm("v2", "beta", %{agent_id: agent, xml: xml})
+      ]
+
+      uuids = fn q -> views |> Query.vms(%{"q" => q}) |> Enum.map(& &1.uuid) end
+
+      assert uuids.("10.1.2") == ["v1"]
+      assert uuids.("ab:cd") == ["v2"]
+      assert uuids.("alpha") == ["v1"]
+      assert uuids.("192.168") == []
+    end
+  end
 end

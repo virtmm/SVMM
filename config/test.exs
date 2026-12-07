@@ -22,6 +22,7 @@ config :phoenix,
   sort_verified_routes_query_params: true
 
 config :svmm,
+  secret_key_base: "XJyXHW/Ei2tHKpHYIW36tSyLlpvL68wWjbwKGnqkriI1xYflpnDpcMtWeNZF3lzJ",
   ekv_data_dir: Path.join(System.tmp_dir!(), "svmm_test_ekv"),
   grpc_enabled: false,
   default_node_name: false

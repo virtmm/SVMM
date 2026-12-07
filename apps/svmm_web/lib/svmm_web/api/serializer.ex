@@ -77,6 +77,15 @@ defmodule SvmmWeb.API.Serializer do
     end
   end
 
+  @doc "Disks, shared directories or interfaces read from the XML, with `readonly?` written as `readonly`."
+  def devices(list) when is_list(list) do
+    for device <- list do
+      Map.new(device, fn {key, value} ->
+        {key |> to_string() |> String.trim_trailing("?"), value}
+      end)
+    end
+  end
+
   def volumes(pool, report) do
     %{
       pool: pool,

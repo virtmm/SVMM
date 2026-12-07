@@ -1,0 +1,64 @@
+defmodule Svmm.ClusterResources do
+  @moduledoc """
+  The networks and storage pools of a cluster side by side: one row per name, one column per
+  host, so what is missing or different on a host shows at a glance.
+
+  `Svmm.ClusterCheck` says what is wrong; this says what is there. Both read what each host's
+  *system* connection reported (a session connection sees one user's networks and pools).
+
+      %{hosts: [%{uuid, name, alive?, reported?}],
+        networks: [%{name, hosts: %{host_uuid => network | nil}}],
+        pools: [%{name, shared, hosts: %{host_uuid => pool | nil}}]}
+
+  A host that has not reported is in `hosts` with `reported?: false` and has no entry. `nil` for
+  a reported host means that it has no network or pool of that name.
+  """
+
+  alias Svmm.ClusterCheck
+  alias Svmm.Inventory
+
+  @shared_pool_types ~w(netfs iscsi iscsi-direct rbd gluster sheepdog zfs)
+
+  @doc "The resources of a cluster, from the current inventory."
+  @spec for_cluster(String.t(), DateTime.t()) :: map()
+  def for_cluster(cluster_id, now \\ DateTime.utc_now()) do
+    Inventory.list_hosts(now)
+    |> Enum.filter(&(&1.cluster_id == cluster_id))
+    |> build()
+  end
+
+  @doc "The resources of these host views (see `Svmm.Inventory`)."
+  @spec build([map()]) :: map()
+  def build(hosts) do
+    views =
+      hosts |> Enum.map(&ClusterCheck.host_view/1) |> Enum.sort_by(&String.downcase(&1.name))
+
+    reported = Enum.filter(views, & &1.reported?)
+
+    %{
+      hosts: Enum.map(views, &Map.take(&1, [:uuid, :name, :alive?, :reported?])),
+      networks: rows(reported, :networks),
+      pools: rows(reported, :pools)
+    }
+  end
+
+  # One row per name, with what each reported host has under it.
+  defp rows(views, key) do
+    views
+    |> Enum.flat_map(&Map.fetch!(&1, key))
+    |> Enum.map(& &1.name)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map(fn name ->
+      by_host =
+        Map.new(views, fn v ->
+          {v.uuid, v |> Map.fetch!(key) |> Enum.find(&(&1.name == name))}
+        end)
+
+      %{name: name, shared: shared?(by_host), hosts: by_host}
+    end)
+  end
+
+  defp shared?(by_host),
+    do: Enum.any?(by_host, fn {_uuid, i} -> i && Map.get(i, :type) in @shared_pool_types end)
+end

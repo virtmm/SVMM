@@ -69,6 +69,7 @@ defmodule SvmmWeb.API.InterfaceController do
     with :ok <- authorize(conn, :operate),
          {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
          :ok <- known_nic(vm, mac),
+         :ok <- source_exists(agent_id, params),
          {:ok, sent} <-
            SvmmScheduler.submit(
              :change_interface,
@@ -84,6 +85,18 @@ defmodule SvmmWeb.API.InterfaceController do
              )
            ) do
       accepted(conn, sent)
+    end
+  end
+
+  # The network or bridge must exist on the host, when the host has said what it has.
+  defp source_exists(agent_id, params) do
+    case Svmm.NicSources.check(
+           Svmm.NicSources.for_agent(agent_id),
+           params["type"] || "",
+           params["source"] || ""
+         ) do
+      :ok -> :ok
+      {:error, message} -> {:error, {:invalid, %{source: message}}}
     end
   end
 

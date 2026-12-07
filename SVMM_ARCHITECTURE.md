@@ -1712,7 +1712,7 @@ down until agents have had time to reconnect after it starts.
 (with libvirt's lock manager, `virtlockd` or `sanlock`, to stop two hosts writing one image) can be moved
 by live migration (§23.5) instead of being restarted. Without shared storage a failover recreates the VM
 with a new disk, so it suits stateless workloads. A silent stream drop does not prove a host is dead,
-hence the grace period; fencing (IPMI/Redfish) is a later addition for shared-disk workloads.
+hence the grace period; fencing (§21.22: IPMI or Redfish, started by an operator) exists, but the failover does not use it yet.
 
 ### 23.5 Cluster and live migration
 
@@ -1922,7 +1922,39 @@ The `shared_directories` gate (`Svmm.Capabilities`) uses them when the agent rep
 * Commands `:change_disk` (add: volume, path or new image; edit: cache, discard, io, bus, readonly, shareable; remove with `delete_image`), `:change_filesystem` (virtiofs, saved definition of a shut-off VM; the agent adds a memfd shared memory backing) and `:change_volume` (create with optional backing, resize grow-only, live through `virDomainBlockResize` when a running VM uses it, clone with format conversion). All go through `SvmmScheduler.submit/2`; VM actions are placed on the VM's agent, `:change_volume` needs `agent_id`. Parameters are allow-listed in `Svmm.Agents.Command`.
 * The agent answers a volume command with `{"path"}` in the result data, then sends the pool's volumes again and the resources report, so the page updates by itself.
 * UI: `SvmmWeb.DeviceComponents` (disk forms, shared directories) on the VM page, gated by `Svmm.Capabilities`; the host page has New volume, Resize or clone. REST: `/vms/:agent_id/:uuid/disks`, `/filesystems`, and `POST` on `/connections/:agent_id/pools/:pool/volumes`, `/resize`, `/clone`.
-* **Not done**: upload and download of images (needs a bulk stream, no message exists), a NIC/disk picker from the host's data, offering only the host's `image_formats`, controller model and iothread, volume convert in place.
+* **Not done**: upload and download of images (needs a bulk stream, no message exists), controller model and iothread, volume convert in place.
+
+**Tried on a real libvirt host** (lab.local, libvirt 12.4, QEMU 11, system and session agents, TLS; steps in the wiki Installation guide, section 5). What it found, all fixed:
+
+* `image_formats` was always empty: qemu-img 11 prints "Supported image formats:" over several lines.
+* Volume `format` was always empty in listings (`target>format>type,attr` is not valid for `encoding/xml`), which also broke backing-file creation.
+* A volume `backing` is named by its name in the pool (the server also accepts a path); a new disk image is `pool` + `volume` (the new name) + `size_bytes`, as the proto says.
+* Detach with `delete_image` deleted the image of a disk a running VM still had open; it is now refused while the VM runs.
+* The system and session connections of one machine reported different host UUIDs (an unprivileged libvirt cannot read the DMI UUID), so they appeared as two hosts. The agent now reports a hash of `/etc/machine-id`, falling back to libvirt's UUID.
+* The agent never saw changes made outside SVMM (guest shutdown, `virsh`, crash). It now listens to libvirt's events (lifecycle, device added and removed, metadata change; `internal/libvirt/events.go`, `hypervisor.ChangeNotifier`) and compares the VM list when one arrives (a burst becomes one comparison), so `virsh destroy`, `virsh define` and a description edit show in under a second. A comparison every minute is the safety net, and a connection without events falls back to the 5 s poll (`WatchInterval`). Events were tried through a libvirtd restart: the agent registers again.
+* New q35 VMs had no free PCIe root port, so a running VM could not take a disk or NIC (`No more available PCI slots`); they now get 12 root ports. A SCSI disk gets a virtio-scsi controller first (libvirt's default lsilogic has no slot on q35). A running VM only offers hot-pluggable buses in the UI.
+* A VM created on a session connection used the system `default` network; it now gets user-mode networking. `POST /vms` takes `agent_id` to choose the connection of the host (system otherwise); virtual networks are refused on a session connection.
+* REST disk and share JSON had keys such as `readonly?`; they are `readonly` now.
+
+Still open from that run: the create form has no connection picker (REST only); the Leap minimal image in the ISO pool did not boot with the default hardware, so guest-side DHCP lease discovery was not seen (guest-agent discovery was); the browser forms were only checked by fetching the pages, not clicked.
+
+**Next batch, done without protocol changes** (mocks only): everything the data already reported allowed.
+
+* *NIC source picker*: `Svmm.NicSources` lists the virtual networks and bridges (host interfaces of kind bridge, and the bridges of the networks) of a connection. The add/edit form suggests them (a `datalist`), and `submit_nic` and `InterfaceController` refuse a network or bridge the host reported it lacks. A host that has not reported (or a session connection) is not checked.
+* *Duplicate addresses*: `Svmm.ClusterCheck` adds `:duplicate_mac` (from the NICs of the VM XML) and `:duplicate_ip` (the addresses the guests reported, `Svmm.Agents.VmAddresses`; session VMs, loopback and link-local addresses are ignored). They are warnings: whether two VMs share a layer 2 network is not known. `check/3` takes the runtime data as options (`ips:`, `volumes:`). The VM search (`Svmm.Inventory.Query`, UI and `GET /vms?q=`) also matches an IP or a MAC.
+* *Capacity*: the cluster checks already flagged pools with little free space. `ClusterCheck.for_host/2` gives the storage findings of one host, shown on its page, and `:pool_overcommit` is a warning when the volumes listed so far (`Svmm.Agents.PoolVolumes`, filled when someone opens a pool) have virtual sizes adding up to more than the pool's capacity.
+* *Image formats*: `Svmm.Capabilities.volume_formats/1` and `check_format/2`: the volume and disk forms offer the formats `qemu-img` reported (qcow2 and raw), and the host page, `VolumeController` and `DiskController` refuse another one. Both are offered when the host did not report.
+* *Cluster resources*: `Svmm.ClusterResources` is the matrix of networks and pools by host (missing, inactive, type, free space) on the cluster page and in `GET /clusters/:id/resources`.
+* *Fencing* (§23.4): `Svmm.Fencing`, see below.
+
+### 21.22 Fencing
+
+The server powers a host off, on or back on through the host's management controller, without the agent: the agent may be what failed. It is the safety step before starting a VM elsewhere that uses a shared disk. SVMM never fences by itself; an operator does, from the host page or `POST /hosts/:uuid/fencing/power` (admin only, audited as `fencing.<action>`).
+
+* `Svmm.Fencing.Redfish` talks to `/redfish/v1/Systems` with Req (basic authentication over HTTPS; the certificate is checked unless the settings say otherwise, since many BMCs have a self-signed one). `Svmm.Fencing.IPMI` runs `ipmitool -I lanplus ... -E chassis power ...` with the password in the environment, only when `ipmitool` is installed; SVMM adds no IPMI library. Actions: `on`, `off` (hard), `reset` (hard), `cycle`, and the power state.
+* The settings are in EKV at `fencing/<host_uuid>`, never in the topology. The password is encrypted with AES-256-GCM under a key derived from `secret_key_base` (`Svmm.Fencing.Secret`; `config :svmm, :secret_key_base`), so changing the secret means entering the passwords again. The API never returns it; an empty password on update keeps the stored one.
+* BMC calls take seconds, so the page asks in an async task and shows the answer. Errors are told apart: not configured (409), controller refused or unreachable (502).
+* **Not done**: fencing as a step of the cluster-managed failover (§23.4) and of host drain, checking that the host really is off before a VM is started elsewhere, and BMC passwords in an external secret store.
 
 ### 21.17 Mutual TLS of the agent channel
 

@@ -82,6 +82,17 @@ defmodule Svmm.Inventory do
     end
   end
 
+  @doc "The capabilities the host of an agent connection reported, or `nil`."
+  @spec capabilities_of_agent(String.t()) :: map() | nil
+  def capabilities_of_agent(agent_id) do
+    with %{host_uuid: host_uuid} when is_binary(host_uuid) <- Topology.get_connection(agent_id),
+         %{capabilities: caps} when is_map(caps) <- Topology.get_host(host_uuid) do
+      caps
+    else
+      _ -> nil
+    end
+  end
+
   @doc "One row per cluster plus Unassigned, with host, alive-host and VM counts."
   @spec cluster_summaries(DateTime.t()) :: [map()]
   def cluster_summaries(now \\ DateTime.utc_now()) do

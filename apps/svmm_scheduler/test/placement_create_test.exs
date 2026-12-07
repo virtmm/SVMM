@@ -114,4 +114,17 @@ defmodule SvmmScheduler.PlacementCreateTest do
     assert {:error, :host_offline} = Placement.choose_host(@gib, hosts, [], host_uuid: "h2")
     assert {:error, :host_not_found} = Placement.choose_host(@gib, hosts, [], host_uuid: "nope")
   end
+
+  test "an operator can pick the session connection of a host" do
+    hosts = [host("h", 8, [conn("sys"), conn("sess", type: :session)])]
+
+    assert {:ok, %{agent_id: "sys"}} = Placement.choose_host(@gib, hosts, [], host_uuid: "h")
+
+    assert {:ok, %{agent_id: "sess", host_uuid: "h"}} =
+             Placement.choose_host(@gib, hosts, [], host_uuid: "h", agent_id: "sess")
+
+    # A connection that is not the host's, or that is down, is refused.
+    assert {:error, :host_offline} =
+             Placement.choose_host(@gib, hosts, [], host_uuid: "h", agent_id: "other")
+  end
 end

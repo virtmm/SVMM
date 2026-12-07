@@ -1,0 +1,245 @@
+defmodule Svmm.FencingTest.Adapter do
+  @moduledoc false
+  # A Req adapter that answers with what the test put in the app env.
+  def run(request) do
+    handler = Application.fetch_env!(:svmm, :fencing_test_handler)
+    {request, handler.(request)}
+  end
+end
+
+defmodule Svmm.FencingTest do
+  use ExUnit.Case, async: false
+
+  alias Svmm.Fencing
+  alias Svmm.Fencing.Secret
+
+  @ekv :svmm_cluster
+
+  setup do
+    host = "fence-host-#{System.unique_integer([:positive])}"
+    on_exit(fn -> Fencing.delete(host) end)
+    {:ok, host: host}
+  end
+
+  defp attrs(extra \\ %{}) do
+    Map.merge(
+      %{
+        "kind" => "redfish",
+        "address" => "bmc.example:8443",
+        "username" => "root",
+        "password" => "hunter2"
+      },
+      extra
+    )
+  end
+
+  describe "secret" do
+    test "round-trips, and is different every time" do
+      a = Secret.encrypt("pw")
+      assert {:ok, "pw"} = Secret.decrypt(a)
+      assert a != Secret.encrypt("pw")
+      refute a =~ "pw"
+    end
+
+    test "garbage and tampering are refused" do
+      assert Secret.decrypt("nope") == :error
+      assert Secret.decrypt(nil) == :error
+      assert Secret.decrypt("v1.a.b.c") == :error
+
+      "v1." <> rest = Secret.encrypt("pw")
+      [iv, tag, cipher] = String.split(rest, ".")
+
+      assert Secret.decrypt(
+               Enum.join(["v1", iv, tag, Base.url_encode64("x", padding: false)], ".")
+             ) == :error
+
+      assert {:ok, "pw"} = Secret.decrypt(Enum.join(["v1", iv, tag, cipher], "."))
+    end
+  end
+
+  describe "settings" do
+    test "are stored without the password in clear, and read without it", %{host: host} do
+      assert Fencing.get(host) == nil
+      assert {:ok, %{kind: "redfish", password_set: true} = s} = Fencing.put(host, attrs())
+      refute Map.has_key?(s, :password)
+      assert Fencing.get(host) == s
+
+      stored = EKV.get(@ekv, "fencing/" <> host)
+      refute inspect(stored) =~ "hunter2"
+    end
+
+    test "an empty password keeps the stored one", %{host: host} do
+      {:ok, _} = Fencing.put(host, attrs())
+      before = EKV.get(@ekv, "fencing/" <> host).password
+
+      assert {:ok, %{address: "other.example"}} =
+               Fencing.put(host, attrs(%{"address" => "other.example", "password" => ""}))
+
+      assert EKV.get(@ekv, "fencing/" <> host).password == before
+    end
+
+    test "are validated", %{host: host} do
+      assert {:error, errors} =
+               Fencing.put(host, %{
+                 "kind" => "telnet",
+                 "address" => "-oProxy=x y",
+                 "username" => ""
+               })
+
+      assert Map.keys(errors) |> Enum.sort() == [:address, :kind, :password, :username]
+
+      assert {:error, %{address: _}} =
+               Fencing.put(host, attrs(%{"kind" => "ipmi", "address" => "https://x"}))
+
+      assert {:error, %{password: _}} = Fencing.put(host, attrs(%{"password" => ""}))
+      assert Fencing.get(host) == nil
+    end
+
+    test "delete forgets them", %{host: host} do
+      {:ok, _} = Fencing.put(host, attrs())
+      assert :ok = Fencing.delete(host)
+      assert Fencing.get(host) == nil
+      assert Fencing.status(host) == {:error, :not_configured}
+    end
+
+    test "a password sealed with another key is reported", %{host: host} do
+      {:ok, _} = Fencing.put(host, attrs())
+      entry = EKV.get(@ekv, "fencing/" <> host)
+      :ok = EKV.put(@ekv, "fencing/" <> host, %{entry | password: "v1.x.y.z"})
+      assert Fencing.status(host) == {:error, :password_unreadable}
+    end
+  end
+
+  describe "redfish" do
+    defp stub(fun) do
+      test_pid = self()
+
+      Application.put_env(:svmm, :fencing_req_options, adapter: Svmm.FencingTest.Adapter)
+
+      Application.put_env(:svmm, :fencing_test_handler, fn request ->
+        send(test_pid, {:req, request.method, request.url.path, request.body})
+        fun.(request)
+      end)
+
+      on_exit(fn ->
+        Application.delete_env(:svmm, :fencing_req_options)
+        Application.delete_env(:svmm, :fencing_test_handler)
+      end)
+    end
+
+    defp json(status, body), do: %Req.Response{status: status, body: body}
+
+    test "reads the power state of the first system", %{host: host} do
+      stub(fn
+        %{url: %{path: "/redfish/v1/Systems"}} ->
+          json(200, %{"Members" => [%{"@odata.id" => "/redfish/v1/Systems/1"}]})
+
+        %{url: %{path: "/redfish/v1/Systems/1"}} ->
+          json(200, %{"PowerState" => "On"})
+      end)
+
+      {:ok, _} = Fencing.put(host, attrs())
+      assert Fencing.status(host) == {:ok, :on}
+    end
+
+    test "sends the reset type for each action", %{host: host} do
+      stub(fn
+        %{method: :get} -> json(200, %{"Members" => [%{"@odata.id" => "/redfish/v1/Systems/1"}]})
+        %{method: :post} -> json(204, "")
+      end)
+
+      {:ok, _} = Fencing.put(host, attrs())
+
+      for {action, type} <- [
+            on: "On",
+            off: "ForceOff",
+            reset: "ForceRestart",
+            cycle: "PowerCycle"
+          ] do
+        assert Fencing.power(host, action) == :ok
+
+        assert_received {:req, :post, "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset", body}
+        assert IO.iodata_to_binary(body) =~ type
+      end
+
+      assert Fencing.power(host, :explode) == {:error, :invalid_action}
+    end
+
+    test "errors are told apart", %{host: host} do
+      {:ok, _} = Fencing.put(host, attrs())
+
+      stub(fn _ -> json(401, %{}) end)
+      assert Fencing.status(host) == {:error, :unauthorized}
+
+      stub(fn _ -> json(500, %{}) end)
+      assert Fencing.status(host) == {:error, {:http, 500}}
+
+      stub(fn _ -> json(200, %{"Members" => []}) end)
+      assert {:error, {:unexpected, _}} = Fencing.status(host)
+
+      stub(fn _ -> %Req.TransportError{reason: :econnrefused} end)
+      assert {:error, {:unreachable, _}} = Fencing.status(host)
+
+      for e <- [
+            :unauthorized,
+            {:http, 500},
+            {:unreachable, "x"},
+            :not_configured,
+            :ipmitool_missing
+          ] do
+        assert is_binary(Fencing.describe(e))
+      end
+    end
+  end
+
+  describe "ipmi" do
+    defp runner(fun) do
+      test_pid = self()
+
+      Application.put_env(:svmm, :fencing_ipmitool, "/usr/bin/ipmitool")
+
+      Application.put_env(:svmm, :fencing_ipmi_runner, fn path, args, opts ->
+        send(test_pid, {:ipmi, path, args, opts})
+        fun.(args)
+      end)
+
+      on_exit(fn ->
+        Application.delete_env(:svmm, :fencing_ipmitool)
+        Application.delete_env(:svmm, :fencing_ipmi_runner)
+      end)
+    end
+
+    test "status parses the answer and the password is not on the command line", %{host: host} do
+      runner(fn _ -> {"Chassis Power is off\n", 0} end)
+      {:ok, _} = Fencing.put(host, attrs(%{"kind" => "ipmi", "address" => "10.0.0.9"}))
+
+      assert Fencing.status(host) == {:ok, :off}
+
+      assert_received {:ipmi, "/usr/bin/ipmitool", args, opts}
+      assert args == ~w(-I lanplus -H 10.0.0.9 -U root -E chassis power status)
+      assert opts[:env] == [{"IPMI_PASSWORD", "hunter2"}]
+      refute Enum.any?(args, &(&1 =~ "hunter2"))
+    end
+
+    test "power sends the subcommand, and a failure is an error", %{host: host} do
+      runner(fn args ->
+        if List.last(args) == "cycle", do: {"Error: no\n", 1}, else: {"ok", 0}
+      end)
+
+      {:ok, _} = Fencing.put(host, attrs(%{"kind" => "ipmi", "address" => "10.0.0.9"}))
+
+      assert Fencing.power(host, :on) == :ok
+      assert_received {:ipmi, _, args, _}
+      assert List.last(args) == "on"
+
+      assert Fencing.power(host, :cycle) == {:error, {:ipmitool, "Error: no"}}
+    end
+
+    test "without ipmitool it says so", %{host: host} do
+      Application.put_env(:svmm, :fencing_ipmitool, nil)
+      on_exit(fn -> Application.delete_env(:svmm, :fencing_ipmitool) end)
+      {:ok, _} = Fencing.put(host, attrs(%{"kind" => "ipmi", "address" => "10.0.0.9"}))
+      assert Fencing.status(host) == {:error, :ipmitool_missing}
+    end
+  end
+end

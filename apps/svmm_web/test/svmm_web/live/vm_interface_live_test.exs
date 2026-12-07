@@ -190,4 +190,37 @@ defmodule SvmmWeb.VmInterfaceLiveTest do
 
     assert has_element?(view, "#flash-error", "no such NIC")
   end
+
+  test "the source is suggested from the host and an unknown one is refused",
+       %{conn: conn} = ctx do
+    send_event(ctx.agent, :host_resources, %{
+      networks: [%{name: "lab", bridge: "virbr1"}],
+      pools: [],
+      interfaces: [%{name: "br0", kind: "bridge"}, %{name: "eth0", kind: "ethernet"}]
+    })
+
+    view = open(conn, ctx)
+    agent = ctx.agent
+
+    assert has_element?(view, "#vm-interfaces-add-sources option[value=lab]")
+    assert has_element?(view, "#vm-interfaces-add-sources option[value=br0]")
+    refute has_element?(view, "#vm-interfaces-add-sources option[value=eth0]")
+
+    view
+    |> form("#vm-interfaces-add-form", %{
+      "nic" => %{"type" => "bridge", "source" => "nope", "model" => "virtio", "mac" => ""}
+    })
+    |> render_submit()
+
+    assert render(view) =~ "the host has no bridge nope"
+    refute_receive {:sent, ^agent, %{params: %{op: :add}}}
+
+    view
+    |> form("#vm-interfaces-add-form", %{
+      "nic" => %{"type" => "network", "source" => "lab", "model" => "virtio", "mac" => ""}
+    })
+    |> render_submit()
+
+    assert_receive {:sent, ^agent, %{params: %{op: :add, source: "lab"}}}
+  end
 end

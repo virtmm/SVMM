@@ -8,6 +8,7 @@ defmodule SvmmWeb.ClusterLive.Show do
 
   alias Svmm.{ClusterCheck, Inventory}
   alias Svmm.Auth.Policy
+  alias SvmmWeb.Format
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -38,7 +39,11 @@ defmodule SvmmWeb.ClusterLive.Show do
     findings = ClusterCheck.for_cluster(id)
     hosts = Map.new(Inventory.list_hosts(), &{&1.uuid, &1})
 
-    assign(socket, findings: findings, host_names: host_names(hosts))
+    assign(socket,
+      findings: findings,
+      resources: Svmm.ClusterResources.for_cluster(id),
+      host_names: host_names(hosts)
+    )
   end
 
   defp host_names(hosts),
@@ -46,6 +51,14 @@ defmodule SvmmWeb.ClusterLive.Show do
 
   defp blank_to(value, default) when value in [nil, ""], do: default
   defp blank_to(value, _default), do: value
+
+  defp dom_id(name), do: String.replace(name, ~r/[^A-Za-z0-9_-]/, "_")
+
+  defp pool_space(%{capacity_bytes: cap, available_bytes: avail})
+       when is_number(cap) and cap > 0 and is_number(avail),
+       do: "#{Format.bytes(avail)} free of #{Format.bytes(cap)}"
+
+  defp pool_space(_pool), do: ""
 
   defp count(findings, severity), do: Enum.count(findings, &(&1.severity == severity))
 
@@ -106,6 +119,117 @@ defmodule SvmmWeb.ClusterLive.Show do
           </div>
         </li>
       </ul>
+
+      <section id="cluster-networks" class="mt-8" aria-labelledby="cluster-networks-title">
+        <h2
+          id="cluster-networks-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Networks
+        </h2>
+        <.empty_state
+          :if={@resources.networks == []}
+          id="cluster-networks-empty"
+          message="No virtual networks reported."
+        />
+        <div
+          :if={@resources.networks != []}
+          class="overflow-x-auto rounded-xl border border-base-300"
+        >
+          <table class="w-full text-sm" id="cluster-networks-table">
+            <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+              <tr>
+                <th class="px-4 py-2">Network</th>
+                <th :for={h <- @resources.hosts} class="px-4 py-2">
+                  <.link navigate={~p"/hosts/#{h.uuid}"} class="hover:underline">{h.name}</.link>
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-base-300">
+              <tr :for={n <- @resources.networks} id={"cluster-network-#{dom_id(n.name)}"}>
+                <td class="px-4 py-2 font-medium">{n.name}</td>
+                <td
+                  :for={h <- @resources.hosts}
+                  id={"cluster-network-#{dom_id(n.name)}-#{h.uuid}"}
+                  class="px-4 py-2"
+                >
+                  <%= cond do %>
+                    <% !h.reported? -> %>
+                      <span class="text-base-content/40">not reported</span>
+                    <% net = n.hosts[h.uuid] -> %>
+                      <span class={[!net.active && "text-warning"]}>
+                        {if net.active, do: "active", else: "inactive"}
+                      </span>
+                      <span class="block text-xs text-base-content/60">
+                        {Enum.join(
+                          Enum.reject([net.forward_mode, net.address], &(&1 in [nil, ""])),
+                          " "
+                        )}
+                      </span>
+                    <% true -> %>
+                      <span class="text-error">missing</span>
+                  <% end %>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="cluster-pools" class="mt-8" aria-labelledby="cluster-pools-title">
+        <h2
+          id="cluster-pools-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Storage pools
+        </h2>
+        <.empty_state
+          :if={@resources.pools == []}
+          id="cluster-pools-empty"
+          message="No storage pools reported."
+        />
+        <div :if={@resources.pools != []} class="overflow-x-auto rounded-xl border border-base-300">
+          <table class="w-full text-sm" id="cluster-pools-table">
+            <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+              <tr>
+                <th class="px-4 py-2">Pool</th>
+                <th :for={h <- @resources.hosts} class="px-4 py-2">
+                  <.link navigate={~p"/hosts/#{h.uuid}"} class="hover:underline">{h.name}</.link>
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-base-300">
+              <tr :for={p <- @resources.pools} id={"cluster-pool-#{dom_id(p.name)}"}>
+                <td class="px-4 py-2 font-medium">
+                  {p.name}
+                  <span :if={p.shared} class="ml-1 text-xs font-normal text-base-content/60">
+                    shared
+                  </span>
+                </td>
+                <td
+                  :for={h <- @resources.hosts}
+                  id={"cluster-pool-#{dom_id(p.name)}-#{h.uuid}"}
+                  class="px-4 py-2"
+                >
+                  <%= cond do %>
+                    <% !h.reported? -> %>
+                      <span class="text-base-content/40">not reported</span>
+                    <% pool = p.hosts[h.uuid] -> %>
+                      <span class={[!pool.active && "text-warning"]}>
+                        {if pool.active, do: pool.type, else: "#{pool.type}, inactive"}
+                      </span>
+                      <span class="block text-xs text-base-content/60">
+                        {pool_space(pool)}
+                      </span>
+                    <% true -> %>
+                      <span class="text-base-content/40">&ndash;</span>
+                  <% end %>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </Layouts.app>
     """
   end

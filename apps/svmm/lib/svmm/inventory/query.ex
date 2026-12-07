@@ -13,7 +13,7 @@ defmodule Svmm.Inventory.Query do
     * VMs: `"cluster"`, `"host"` (host UUID), `"state"` (an effective state name), `"q"`
 
   `"cluster"` is a cluster id or `"unassigned"`; `"q"` is a case-insensitive
-  substring of the name or UUID. An empty string means no filter.
+  substring of the name, UUID, IP address or MAC. An empty string means no filter.
   """
 
   alias Svmm.Inventory
@@ -76,7 +76,7 @@ defmodule Svmm.Inventory.Query do
     cluster_ok?(vm, filters) and
       (host == "" or vm.host_uuid == host) and
       vm_state_ok?(vm, filters) and
-      text_ok?([vm.uuid, vm.name], filters)
+      (text_ok?([vm.uuid, vm.name], filters) or address_ok?(vm, filters))
   end
 
   defp cluster_ok?(item, filters) do
@@ -100,6 +100,25 @@ defmodule Svmm.Inventory.Query do
       "" -> true
       state -> Atom.to_string(vm.effective_state) == state
     end
+  end
+
+  # The search also finds a VM by an IP address (as the guest reported it) or a MAC of its NICs.
+  # Only looked up when something is searched for.
+  defp address_ok?(vm, filters) do
+    q = filters |> get("q") |> String.trim() |> String.downcase()
+
+    q != "" and
+      Enum.any?(vm_addresses(vm), &String.contains?(String.downcase(&1), q))
+  end
+
+  defp vm_addresses(vm) do
+    macs =
+      case Svmm.VmDevices.parse(vm[:xml] || "") do
+        {:ok, %{interfaces: nics}} -> for n <- nics, n.mac not in [nil, ""], do: n.mac
+        _ -> []
+      end
+
+    Svmm.Agents.VmAddresses.ips(vm[:agent_id], vm.uuid) ++ macs
   end
 
   defp text_ok?(fields, filters) do

@@ -16,7 +16,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [ ] Capabilities for every guest architecture and machine type, not only the host's own
 - [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
 - [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
-- [ ] Re-emit state after changes libvirt gives no event for (snapshots, volumes, autostart, migrated-away VMs) *(spec: `architecture.md` §4)*
+- [~] Re-emit state after changes made outside SVMM: a 5 s poll sends changed and removed VMs (state, XML); libvirt lifecycle events are not used, and volumes, autostart and snapshots are not polled *(spec: `architecture.md` §4)*
 - [ ] Error codes on command results: not found, unsupported, invalid params, invalid state and timeout exist; still missing denied and already exists *(spec: `grpc-api.md` §1)*
 - [ ] Progress results for long operations (create, clone, migrate, download, delete with storage)
 - [ ] Console byte streams (VNC, serial) restricted to the VM's own endpoint *(spec: `vm.md` §9.1, §9.2)*
@@ -61,21 +61,22 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
 - [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
 - [x] **Cluster network check** (cluster page `/clusters/:id`, REST `GET /clusters/:id/checks`; `Svmm.ClusterCheck`; mocks only): compare the virtual networks and bridges of the hosts of a cluster (same names, mode, subnet, bridge; host bridge up with its uplink; MTU) and say which hosts a VM could not start or migrate to because its network is missing there. The host interface data is reported now, this is the check on top *(goal 3 of the wiki)*
-- [ ] NIC source picker: offer the host's bridges and the virtual networks in the add/edit form instead of free text, and refuse a source the host does not have
+- [x] NIC source picker: the add/edit form suggests the host's virtual networks and bridges (`Svmm.NicSources`), and the UI and REST refuse a network or bridge the host reported it does not have (nothing is refused for a host that has not reported)
 - [ ] Show the DHCP leases of a virtual network, and edit a network (DHCP range, domain, autostart, forward mode) *(spec: `network.md` §1)*
 - [ ] NIC options: MTU, VLAN tag, bandwidth limit, multiqueue, macvtap (`direct`) and Open vSwitch sources *(spec: `network.md` §3)*
 - [ ] IPv6 and routed/isolated networks in the create form; NAT port forwarding
-- [ ] Use the discovered IPs: show them in the VM list and on the host page, search VMs by IP, and warn about a duplicate IP or MAC in a cluster
+- [~] Use the discovered IPs: the VM search finds a VM by IP or MAC (UI `q` and REST `GET /vms?q=`), and the cluster checks warn about a duplicate MAC or IP; showing the IPs in the VM list and on the host page is not done
 - [x] VM NICs: add, edit, remove, plug/unplug, live and in the saved definition (VM page and REST API; mocks only, not tried against a real libvirt). User-mode port forwards are not done *(spec: `network.md` §3, §4)*
 - [ ] Out-of-band management network: server and agent traffic (gRPC commands and events, heartbeats, Erlang distribution and replication) bind to and connect over their own interface and address, separate from (1) the API and UI network, (2) VM-to-VM traffic and (3) user-to-VM traffic. Needs a separate listen address for gRPC and for distribution, the agent connecting through it, and the console tunnel choosing its network; document the firewall layout
 - [x] Storage pools: list, create (dir and NFS), start, stop, delete (refused while a VM has a disk in it, optionally with its volumes), autostart, refresh (host page and REST API; mocks only). Other pool types (LVM, iSCSI, ...) are not done *(spec: `storage.md` §2)*
 - [~] Volumes: list, delete, create, resize (grow) and clone with format conversion (host page and REST; mocks only); usage graph not yet *(spec: `storage.md` §3)*
 - [x] VM disks: add (new volume, existing volume, path), edit, detach with optional image delete (VM page and REST; mocks only) *(spec: `storage.md` §4)*
 - [~] Disk options in the add/edit form: bus, cache, discard (TRIM), io mode, read-only and shareable are done; controller model and iothread are not; offer only what the host reports (`disk_devices`, `disk_models`, `disk_bus_types`)
-- [x] Volumes: create (`raw`, `qcow2`, backing file), resize (online with `virDomainBlockResize`), clone, convert format (the form offers qcow2 and raw; the host's `image_formats` do not filter it yet); offer only the host's `image_formats`
+- [x] Volumes: create (`raw`, `qcow2`, backing file), resize (online with `virDomainBlockResize`), clone, convert format; the forms offer only the host's `image_formats` (qcow2 and raw), and the UI and REST refuse another one
 - [ ] Upload an ISO or image to a pool, and download one from a URL on the host
 - [x] **Cluster storage check** (same page; pools identical on every host, inactive, nearly full): a pool that should be shared (NFS, iSCSI, Ceph) is defined the same on every host of the cluster (name, source, target, mounted, free space), so a VM can migrate; flag a pool that differs or is nearly full
-- [ ] Pool capacity alerts and over-commit warning for thin (qcow2) images; per-VM disk I/O in the usage report
+- [x] Cluster networks and storage views: `/clusters/:id` lists every network and pool of the cluster with what each host has (`Svmm.ClusterResources`, REST `GET /clusters/:id/resources`)
+- [~] Pool capacity alerts (host page and cluster checks) and over-commit warning for thin images (volumes already listed add up to more than the pool; a pool nobody opened is not judged); per-VM disk I/O in the usage report is not done
 - [ ] More pool types: LVM, iSCSI, Ceph RBD, ZFS, disk; pool `build`
 - [ ] VM snapshots (internal and external), revert and delete; the gates exist, the commands do not
 - [ ] VM backup: full and incremental through the libvirt backup API
@@ -117,7 +118,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Cluster-managed restart: start on the same host when it returns, relocate after `restart_grace` if tagged, stop stale copies by generation
 - [ ] Host cordon and drain
 - [ ] `migrate_vm` action and host compatibility checks (CPU model, networks, pools, storage)
-- [ ] Fencing (IPMI/Redfish) for safe failover of workloads with shared disks
+- [~] Fencing: per-host BMC settings (Redfish through Req, IPMI through `ipmitool` when installed), power state, on, hard off, hard reset and cycle, admin only, audited, password stored encrypted (host page and REST `/hosts/:uuid/fencing`; mocks only). Using it automatically for failover is not done
 - [ ] Host topology report: NUMA nodes, CPUs and memory per node, huge pages free
 - [x] Host PCI devices with IOMMU group, driver and NUMA node, and the host's own network interfaces (physical, bridge, bond, VLAN) in `host_resources`; shown on the host page
 - [x] VM IP discovery from the guest agent, DHCP leases and the ARP table (`vm_addresses`), shown on the VM page and in the REST API
@@ -199,3 +200,11 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 - [x] REST API for virtual networks (create, start, stop, delete, autostart)
 - [ ] A way to check that networks and pools match across a cluster
 - [ ] Rate-limit failed token authentication; JWT/OIDC to replace API tokens; token scopes narrower than a role
+
+## Found on the real libvirt host (see architecture §21.21)
+
+- [ ] Connection picker in the create-VM form (system or session connection of the host); today only the REST `agent_id` does it
+- [ ] Use libvirt lifecycle events (`virConnectDomainEventRegisterAny`) instead of, or as well as, the 5 s VM poll
+- [ ] Poll or listen for pool, network and volume changes made outside SVMM (the resources report is every 30 s, volumes only on request)
+- [ ] Proto comment of `HostHardware.uuid`: it is a hash of the machine id, not the id itself (needs `make generate`)
+- [ ] Offer virtio-scsi as the controller model of new SCSI disks in the form, and a stable boot order when a disk is added

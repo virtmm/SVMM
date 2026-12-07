@@ -32,6 +32,20 @@ defmodule SvmmWeb.API.ClusterController do
     end
   end
 
+  @doc "The networks and storage pools of a cluster, one row per name with what each host has."
+  def resources(conn, %{"id" => id}) do
+    with :ok <- authorize(conn, :read),
+         {:ok, _cluster} <- visible_cluster(conn, id) do
+      resources = Svmm.ClusterResources.for_cluster(id)
+
+      hosts =
+        for h <- resources.hosts,
+            do: %{uuid: h.uuid, name: h.name, alive: h.alive?, reported: h.reported?}
+
+      json(conn, %{resources | hosts: hosts})
+    end
+  end
+
   def create(conn, %{"name" => name}) do
     conn = audit(conn, "cluster.create", name)
 

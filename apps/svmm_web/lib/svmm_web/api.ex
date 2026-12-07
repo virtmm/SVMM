@@ -46,6 +46,18 @@ defmodule SvmmWeb.API do
     end
   end
 
+  @doc """
+  A volume or image format the host reported it cannot handle is refused as a 422 before the
+  agent says so. Passes when the host did not report its formats.
+  """
+  @spec check_format(String.t(), String.t() | nil) :: :ok | {:error, {:invalid, map()}}
+  def check_format(agent_id, format) do
+    case Svmm.Capabilities.check_format(Inventory.capabilities_of_agent(agent_id), format) do
+      :ok -> :ok
+      {:error, message} -> {:error, {:invalid, %{format: message}}}
+    end
+  end
+
   @doc "A host the caller may see."
   @spec fetch_host(Plug.Conn.t(), String.t()) :: {:ok, map()} | {:error, :not_found}
   def fetch_host(conn, uuid) do

@@ -362,6 +362,8 @@ defmodule SvmmWeb.ResourceComponents do
   # system connections only.
   attr :manage, :boolean, default: false
   attr :now, :any, default: nil
+  # The image formats the host supports (`Svmm.Capabilities.volume_formats/1`).
+  attr :formats, :list, default: ~w(qcow2 raw)
 
   def pools_table(assigns) do
     ~H"""
@@ -683,8 +685,7 @@ defmodule SvmmWeb.ResourceComponents do
                               class="mt-1 block rounded-md border border-base-300 bg-base-100 px-2 py-1"
                             >
                               <option value="">same</option>
-                              <option value="qcow2">qcow2</option>
-                              <option value="raw">raw</option>
+                              <option :for={f <- @formats} value={f}>{f}</option>
                             </select>
                           </label>
                           <button
@@ -738,8 +739,7 @@ defmodule SvmmWeb.ResourceComponents do
                         name="volume[format]"
                         class="mt-1 block rounded-md border border-base-300 bg-base-100 px-2 py-1"
                       >
-                        <option value="qcow2">qcow2</option>
-                        <option value="raw">raw</option>
+                        <option :for={f <- @formats} value={f}>{f}</option>
                       </select>
                     </label>
                     <button
@@ -799,6 +799,8 @@ defmodule SvmmWeb.ResourceComponents do
   attr :add_form, :any, default: nil, doc: "a `to_form/2` of the NIC params, named `nic`"
   # The IP addresses found for the VM (`Svmm.Agents.VmAddresses.get/3`), shown by MAC.
   attr :addresses, :list, default: []
+  # What the host offers (`Svmm.NicSources`, or `:unknown`): shown as suggestions for the source.
+  attr :sources, :any, default: :unknown
 
   def interfaces_table(assigns) do
     ~H"""
@@ -883,7 +885,7 @@ defmodule SvmmWeb.ResourceComponents do
                   class="flex flex-wrap items-end gap-3"
                 >
                   <input type="hidden" name="nic[mac]" value={nic.mac} />
-                  <.nic_fields id={"#{@id}-#{i}-edit"} nic={nic} />
+                  <.nic_fields id={"#{@id}-#{i}-edit"} nic={nic} sources={@sources} />
                   <label class="text-xs">
                     New MAC (VM shut off)
                     <input
@@ -924,7 +926,11 @@ defmodule SvmmWeb.ResourceComponents do
         phx-submit="nic_add"
         class="mt-3 flex flex-wrap items-end gap-3"
       >
-        <.nic_fields id={"#{@id}-add"} nic={%{type: "network", source: "", model: "virtio"}} />
+        <.nic_fields
+          id={"#{@id}-add"}
+          nic={%{type: "network", source: "", model: "virtio"}}
+          sources={@sources}
+        />
         <label class="text-xs">
           MAC (empty: generated)
           <input
@@ -953,6 +959,7 @@ defmodule SvmmWeb.ResourceComponents do
 
   attr :id, :string, required: true
   attr :nic, :map, required: true
+  attr :sources, :any, default: :unknown
 
   defp nic_fields(assigns) do
     ~H"""
@@ -978,12 +985,17 @@ defmodule SvmmWeb.ResourceComponents do
         type="text"
         name="nic[source]"
         id={"#{@id}-source"}
+        list={@sources != :unknown && "#{@id}-sources"}
         value={@nic.source}
         autocomplete="off"
         placeholder="default"
         class="mt-1 block w-40 rounded-md border border-base-300 bg-base-100 px-2 py-1 font-mono text-xs"
       />
     </label>
+    <datalist :if={@sources != :unknown} id={"#{@id}-sources"}>
+      <option :for={n <- @sources.networks} value={n}>network</option>
+      <option :for={b <- @sources.bridges} value={b}>bridge</option>
+    </datalist>
     <label class="text-xs">
       Model
       <select

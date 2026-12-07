@@ -365,4 +365,183 @@ defmodule SvmmWeb.HostPageLiveTest do
     assert has_element?(view, "#host-#{ctx.host}-connections")
     assert has_element?(view, "#host-#{ctx.host}-conn-#{ctx.agent}", ctx.agent)
   end
+
+  describe "storage alerts" do
+    test "no alert for a pool with room", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      refute has_element?(view, "#storage-alerts")
+    end
+
+    test "a nearly full pool and an over-committed pool are flagged", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+
+      send_event(ctx.agent, :host_resources, %{
+        networks: [],
+        pools: [
+          %{
+            name: "images",
+            uuid: "p1",
+            active: true,
+            persistent: true,
+            autostart: true,
+            source: "",
+            type: "dir",
+            path: "/var/lib/libvirt/images",
+            capacity_bytes: 40_000_000_000,
+            allocation_bytes: 39_000_000_000,
+            available_bytes: 1_000_000_000,
+            volume_count: 2
+          }
+        ]
+      })
+
+      Svmm.Agents.PoolVolumes.put(ctx.agent, %{
+        pool: "images",
+        truncated: false,
+        volumes: [
+          %{
+            name: "a",
+            path: "/a",
+            format: "qcow2",
+            capacity_bytes: 30_000_000_000,
+            allocation_bytes: 1
+          },
+          %{
+            name: "b",
+            path: "/b",
+            format: "qcow2",
+            capacity_bytes: 30_000_000_000,
+            allocation_bytes: 1
+          }
+        ]
+      })
+
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+      assert has_element?(view, "#storage-alerts li", "only 2.5% free")
+      assert has_element?(view, "#storage-alerts li", "over-committed")
+    end
+  end
+
+  describe "image formats" do
+    test "only the formats the host supports are offered, and others are refused",
+         %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+
+      send_event(ctx.agent, :registration, %{
+        connection_type: :system,
+        user: "",
+        agent_version: "0.2.0",
+        host: %{
+          uuid: ctx.host,
+          hostname: "kvm",
+          os: %{},
+          cpu_model: "x",
+          cpu_count: 8,
+          capabilities: %{image_formats: ["raw"]}
+        }
+      })
+
+      Svmm.Agents.PoolVolumes.put(ctx.agent, %{pool: "images", volumes: [], truncated: false})
+
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      form = "#pools-#{ctx.agent}-images-volume-new-form"
+
+      assert has_element?(view, "#{form} select[name='volume[format]'] option[value=raw]")
+      refute has_element?(view, "#{form} select[name='volume[format]'] option[value=qcow2]")
+
+      # A hand-made request for another format is refused by the server, not just hidden.
+      render_click(view, "volume_create", %{
+        "volume" => %{
+          "agent" => ctx.agent,
+          "pool" => "images",
+          "name" => "x.qcow2",
+          "size_gb" => "1",
+          "format" => "qcow2"
+        }
+      })
+
+      assert has_element?(view, "#flash-error", "cannot use the qcow2 format")
+      refute_received {:sent, _, _}
+    end
+  end
+
+  describe "fencing" do
+    setup ctx do
+      on_exit(fn -> Svmm.Fencing.delete(ctx.host) end)
+      SvmmWeb.FencingStub.install("Off")
+      :ok
+    end
+
+    test "an admin saves the settings, reads the state and powers the host",
+         %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+      assert has_element?(view, "#fencing-form")
+      refute has_element?(view, "#fencing-actions")
+
+      view
+      |> form("#fencing-form", %{
+        "fencing" => %{
+          "kind" => "redfish",
+          "address" => "bmc.example",
+          "username" => "root",
+          "password" => "s3cret"
+        }
+      })
+      |> render_submit()
+
+      assert has_element?(view, "#fencing-result", "saved")
+      assert has_element?(view, "#fencing-actions")
+      refute render(view) =~ "s3cret"
+
+      view |> element("#fencing-status") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#fencing-result", "powered off")
+
+      view |> element("#fencing-on") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#fencing-result", "accepted")
+      assert_receive {:redfish_reset, "On"}
+
+      view |> element("#fencing-remove") |> render_click()
+      refute has_element?(view, "#fencing-actions")
+      assert Svmm.Fencing.get(ctx.host) == nil
+    end
+
+    test "invalid settings show their errors and save nothing", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+      html =
+        view
+        |> form("#fencing-form", %{"fencing" => %{"address" => "-x y", "username" => ""}})
+        |> render_submit()
+
+      assert html =~ "must be a host name"
+      assert Svmm.Fencing.get(ctx.host) == nil
+    end
+
+    test "a controller that cannot be reached is reported", %{conn: conn} = ctx do
+      setup_host(ctx, :running)
+
+      {:ok, _} =
+        Svmm.Fencing.put(ctx.host, %{
+          "kind" => "ipmi",
+          "address" => "10.0.0.1",
+          "username" => "root",
+          "password" => "pw"
+        })
+
+      Application.put_env(:svmm, :fencing_ipmitool, nil)
+      on_exit(fn -> Application.delete_env(:svmm, :fencing_ipmitool) end)
+
+      {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+      view |> element("#fencing-status") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#fencing-result", "ipmitool is not installed")
+    end
+  end
 end

@@ -40,12 +40,12 @@ defmodule Svmm.Agents.Command do
       (`"network"`, `"bridge"` or `"user"`), `source`, `model` (default virtio), `link_up` (`:set_link`).
       Applied to the running VM and the saved definition; `:edit` changes the definition only.
     * `:change_disk` - `vm_uuid`, `op` (`:add`, `:edit` or `:remove`), `target` (device name, `""` on `:add` for the next free one),
-      `pool` + `volume` or `path` (an absolute image) or `size_bytes` (a new image in `pool`) on `:add`, `format`, `bus`, `cache`,
+      `path` (an absolute image) or `pool` + `volume` (a volume of the pool; a new one of `size_bytes` when that is given) on `:add`, `format`, `bus`, `cache`,
       `discard`, `io` (allow-listed, `""` is the default), `readonly` and `shareable` (`nil` leaves it), `delete_image` (`:remove`).
     * `:change_filesystem` - `vm_uuid`, `op` (`:add` or `:remove`), `source_dir` (absolute), `target` (the mount tag), `readonly`;
       the saved definition of a shut-off VM only (virtiofs).
     * `:change_volume` - `op` (`:create`, `:resize` or `:clone`), `pool`, `name`, `format`, `capacity_bytes` (`:create`, `:resize`),
-      `backing` (`:create`), `new_name` and `new_pool` (`:clone`, optional `format` converts).
+      `backing` (`:create`; a volume of the same pool, by name or path), `new_name` and `new_pool` (`:clone`, optional `format` converts).
     * `:full_refresh` - none; the agent resends registration, VMs and sync
 
   Build commands with `build/3`, which validates them. The `id` identifies the
@@ -389,7 +389,8 @@ defmodule Svmm.Agents.Command do
            Map.get(params, :capacity_bytes, 0),
          true <- op == :clone or cap > 0,
          backing when is_binary(backing) <- Map.get(params, :backing, ""),
-         true <- backing == "" or (op == :create and path?(backing)),
+         true <-
+           backing == "" or (op == :create and (path?(backing) or Regex.match?(@word, backing))),
          new_name when is_binary(new_name) <- Map.get(params, :new_name, ""),
          true <- op != :clone or Regex.match?(@word, new_name),
          new_pool when is_binary(new_pool) <- Map.get(params, :new_pool, ""),
@@ -412,10 +413,13 @@ defmodule Svmm.Agents.Command do
 
   defp normalize(:full_refresh, _params), do: {:ok, %{}}
 
-  # A new disk comes from a volume, an image path or a size (a new image), exactly one.
+  # A new disk is an image path alone, or a volume of a pool (a new one when `size` > 0).
   defp disk_source?(pool, volume, path, size) do
-    sources = [volume != "", path != "", size > 0]
-    Enum.count(sources, & &1) == 1 and (volume == "" or pool != "") and (size == 0 or pool != "")
+    if path != "" do
+      pool == "" and volume == "" and size == 0
+    else
+      pool != "" and volume != ""
+    end
   end
 
   defp optional_boolean(params, key) do

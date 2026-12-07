@@ -14,6 +14,8 @@ defmodule SvmmWeb.HostLive.Show do
   alias Svmm.{Inventory, VmDevices}
   alias SvmmWeb.Format
 
+  import SvmmWeb.FencingComponents, only: [fencing_panel: 1]
+
   @network_ops %{
     "start" => :start,
     "stop" => :stop,
@@ -72,7 +74,9 @@ defmodule SvmmWeb.HostLive.Show do
          |> assign(:page_title, "Host")
          |> assign(:network_form, to_form(@network_defaults, as: :network))
          |> assign(:operate?, Svmm.Auth.Policy.allowed?(socket.assigns.principal, :operate))
+         |> assign(:admin?, Svmm.Auth.Policy.allowed?(socket.assigns.principal, :admin))
          |> assign(:pool_form, to_form(@pool_defaults, as: :pool))
+         |> assign(fencing_busy: false, fencing_result: nil)
          |> load()}
     end
   end
@@ -115,6 +119,35 @@ defmodule SvmmWeb.HostLive.Show do
 
   def handle_info(_other, socket), do: {:noreply, socket}
 
+  @impl true
+  def handle_async(:fencing, {:ok, {what, result}}, socket) do
+    {:noreply, assign(socket, fencing_busy: false, fencing_result: fencing_text(what, result))}
+  end
+
+  def handle_async(:fencing, {:exit, _reason}, socket) do
+    {:noreply,
+     assign(socket, fencing_busy: false, fencing_result: {:error, "The request failed."})}
+  end
+
+  defp fencing_text(:status, {:ok, state}), do: {:ok, "The host is powered #{state}."}
+
+  defp fencing_text({:power, action}, :ok),
+    do: {:ok, "The controller accepted: power #{action}."}
+
+  defp fencing_text(_what, {:error, reason}), do: {:error, Svmm.Fencing.describe(reason)}
+
+  defp fencing_form(settings) do
+    to_form(
+      %{
+        "kind" => settings && settings.kind,
+        "address" => (settings && settings.address) || "",
+        "username" => (settings && settings.username) || "",
+        "verify_tls" => if(settings, do: settings.verify_tls, else: true)
+      },
+      as: :fencing
+    )
+  end
+
   defp network_flash(socket, %{status: :ok}), do: put_flash(socket, :info, "Network updated.")
 
   defp network_flash(socket, record),
@@ -140,6 +173,57 @@ defmodule SvmmWeb.HostLive.Show do
     case Inventory.assign_host(socket.assigns.uuid, cluster_id) do
       :ok -> {:noreply, socket |> put_flash(:info, "Cluster updated") |> load()}
       {:error, _} -> {:noreply, put_flash(socket, :error, "Could not assign the host")}
+    end
+  end
+
+  def handle_event("fencing_save", %{"fencing" => params}, socket) do
+    case Svmm.Fencing.put(socket.assigns.uuid, params) do
+      {:ok, settings} ->
+        {:noreply,
+         socket
+         |> assign(fencing: settings, fencing_form: fencing_form(settings))
+         |> assign(fencing_result: {:ok, "Fencing settings saved."})}
+
+      {:error, errors} ->
+        form =
+          to_form(params, as: :fencing, errors: Enum.map(errors, fn {k, m} -> {k, {m, []}} end))
+
+        {:noreply, assign(socket, fencing_form: form, fencing_result: nil)}
+    end
+  end
+
+  def handle_event("fencing_remove", _params, socket) do
+    :ok = Svmm.Fencing.delete(socket.assigns.uuid)
+
+    {:noreply,
+     assign(socket,
+       fencing: nil,
+       fencing_form: fencing_form(nil),
+       fencing_result: {:ok, "Fencing settings removed."}
+     )}
+  end
+
+  def handle_event("fencing_status", _params, socket) do
+    uuid = socket.assigns.uuid
+
+    {:noreply,
+     socket
+     |> assign(fencing_busy: true, fencing_result: nil)
+     |> start_async(:fencing, fn -> {:status, Svmm.Fencing.status(uuid)} end)}
+  end
+
+  def handle_event("fencing_power", %{"action" => name}, socket) do
+    uuid = socket.assigns.uuid
+
+    case Enum.find(Svmm.Fencing.actions(), &(Atom.to_string(&1) == name)) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "Unknown power action.")}
+
+      action ->
+        {:noreply,
+         socket
+         |> assign(fencing_busy: true, fencing_result: nil)
+         |> start_async(:fencing, fn -> {{:power, action}, Svmm.Fencing.power(uuid, action)} end)}
     end
   end
 
@@ -271,14 +355,16 @@ defmodule SvmmWeb.HostLive.Show do
   defp change_volume(socket, v, params) do
     %{"agent" => agent, "pool" => pool} = v
 
-    if pool_known?(socket, agent, pool) do
+    with true <- pool_known?(socket, agent, pool),
+         :ok <- Svmm.Capabilities.check_format(socket.assigns.host.capabilities, v["format"]) do
       submit_volume(
         socket,
         :change_volume,
         Map.merge(%{agent_id: agent, pool: pool, name: String.trim(v["name"] || "")}, params)
       )
     else
-      {:noreply, put_flash(socket, :error, "That storage pool is not available.")}
+      {:error, message} -> {:noreply, put_flash(socket, :error, "Volume: #{message}.")}
+      _ -> {:noreply, put_flash(socket, :error, "That storage pool is not available.")}
     end
   end
 
@@ -447,11 +533,27 @@ defmodule SvmmWeb.HostLive.Show do
         |> assign(:now, now)
         |> assign(:host, host)
         |> assign(:vms, vms)
+        |> assign(:storage_alerts, Svmm.ClusterCheck.for_host(host.uuid, now))
+        |> assign_fencing(host.uuid)
         |> assign(
           :clusters,
           Inventory.list_clusters() |> SvmmWeb.Scope.clusters(socket.assigns.principal)
         )
         |> assign(:page_title, Format.host_name(host))
+    end
+  end
+
+  # Only an admin sees the fencing settings (they hold a credential): nothing is read otherwise.
+  defp assign_fencing(socket, uuid) do
+    if socket.assigns.admin? do
+      settings = Svmm.Fencing.get(uuid)
+
+      assign(socket,
+        fencing: settings,
+        fencing_form: socket.assigns[:fencing_form] || fencing_form(settings)
+      )
+    else
+      assign(socket, fencing: nil, fencing_form: nil)
     end
   end
 
@@ -503,6 +605,21 @@ defmodule SvmmWeb.HostLive.Show do
         one user's VMs and offers no graphical console, network boot or system networks. Install the
         agent with a system connection (qemu:///system) for the full picture.
       </p>
+
+      <ul :if={@storage_alerts != []} id="storage-alerts" class="mb-4 space-y-2 text-sm">
+        <li
+          :for={{f, i} <- Enum.with_index(@storage_alerts)}
+          id={"storage-alert-#{i}"}
+          data-severity={f.severity}
+          class={[
+            "rounded-lg border px-4 py-2",
+            f.severity == :error && "border-error/40 bg-error/10",
+            f.severity != :error && "border-warning/40 bg-warning/10"
+          ]}
+        >
+          {f.message}
+        </li>
+      </ul>
 
       <section class="mb-8" aria-labelledby="host-vms-title">
         <h2
@@ -672,6 +789,14 @@ defmodule SvmmWeb.HostLive.Show do
           </div>
         </div>
       </section>
+
+      <.fencing_panel
+        :if={@admin?}
+        settings={@fencing}
+        form={@fencing_form}
+        busy={@fencing_busy}
+        result={@fencing_result}
+      />
 
       <details id="technical-details" class="mt-8 rounded-xl border border-base-300 p-4">
         <summary class="cursor-pointer text-sm font-semibold">
@@ -880,6 +1005,7 @@ defmodule SvmmWeb.HostLive.Show do
                 if @operate? and conn.alive? and conn.libvirt_status == :ok, do: conn.agent_id
               }
               volumes={volume_reports(conn)}
+              formats={Svmm.Capabilities.volume_formats(@host.capabilities)}
               volume_users={volume_users(@vms, conn)}
               now={@now}
             />

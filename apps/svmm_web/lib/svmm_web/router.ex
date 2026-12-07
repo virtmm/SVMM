@@ -71,12 +71,18 @@ defmodule SvmmWeb.Router do
     post "/clusters", ClusterController, :create
     get "/clusters/:id", ClusterController, :show
     get "/clusters/:id/checks", ClusterController, :checks
+    get "/clusters/:id/resources", ClusterController, :resources
     patch "/clusters/:id", ClusterController, :update
     delete "/clusters/:id", ClusterController, :delete
 
     get "/hosts", HostController, :index
     get "/hosts/:uuid", HostController, :show
     put "/hosts/:uuid/cluster", HostController, :assign
+    get "/hosts/:uuid/fencing", FencingController, :show
+    put "/hosts/:uuid/fencing", FencingController, :update
+    delete "/hosts/:uuid/fencing", FencingController, :delete
+    get "/hosts/:uuid/fencing/power", FencingController, :power_status
+    post "/hosts/:uuid/fencing/power", FencingController, :power
 
     get "/connections/:agent_id/pools/:pool/volumes", VolumeController, :index
     post "/connections/:agent_id/pools/:pool/volumes/refresh", VolumeController, :refresh

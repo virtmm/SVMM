@@ -100,14 +100,17 @@ defmodule SvmmScheduler.Placement do
           | {:error, :host_not_found | :host_offline | :no_host_available | :insufficient_memory}
   def choose_host(memory_bytes, hosts, vms, opts \\ []) do
     case Keyword.get(opts, :host_uuid) do
-      uuid when is_binary(uuid) and uuid != "" -> explicit_host(uuid, hosts)
-      _ -> automatic_host(memory_bytes, hosts, vms, Keyword.get(opts, :cluster_id))
+      uuid when is_binary(uuid) and uuid != "" ->
+        explicit_host(uuid, hosts, Keyword.get(opts, :agent_id))
+
+      _ ->
+        automatic_host(memory_bytes, hosts, vms, Keyword.get(opts, :cluster_id))
     end
   end
 
-  defp explicit_host(uuid, hosts) do
+  defp explicit_host(uuid, hosts, agent_id) do
     with %{} = host <- Enum.find(hosts, &(&1.uuid == uuid)) || {:error, :host_not_found},
-         %{agent_id: agent_id} <- usable_connection(host) || {:error, :host_offline} do
+         %{agent_id: agent_id} <- usable_connection(host, agent_id) || {:error, :host_offline} do
       {:ok, %{host_uuid: uuid, agent_id: agent_id}}
     end
   end
@@ -143,6 +146,16 @@ defmodule SvmmScheduler.Placement do
         {:ok, %{host_uuid: best.host.uuid, agent_id: best.conn.agent_id}}
     end
   end
+
+  # The connection the caller named, when it is usable; otherwise the best one.
+  defp usable_connection(host, nil), do: usable_connection(host)
+
+  defp usable_connection(host, agent_id),
+    do:
+      Enum.find(
+        host.connections,
+        &(&1.agent_id == agent_id and &1.alive? and &1.libvirt_status == :ok)
+      )
 
   defp usable_connection(host) do
     host.connections

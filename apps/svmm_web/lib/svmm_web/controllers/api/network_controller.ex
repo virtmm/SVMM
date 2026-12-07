@@ -18,7 +18,8 @@ defmodule SvmmWeb.API.NetworkController do
     conn = audit(conn, "network.create", "#{agent_id}/#{params["name"]}", %{mode: params["mode"]})
 
     with :ok <- authorize(conn, :manage),
-         {:ok, _connection} <- fetch_connection(conn, agent_id),
+         {:ok, connection} <- fetch_connection(conn, agent_id),
+         :ok <- system_only(connection),
          {:ok, mode} <- lookup(@modes, params["mode"], :mode),
          {:ok, sent} <-
            SvmmScheduler.submit(:create_network, %{
@@ -52,6 +53,12 @@ defmodule SvmmWeb.API.NetworkController do
       accepted(conn, sent)
     end
   end
+
+  # A user session of libvirt cannot create bridges: virtual networks need the system connection.
+  defp system_only(%{connection_type: :system}), do: :ok
+
+  defp system_only(_connection),
+    do: {:error, {:invalid, %{agent_id: "virtual networks need a system connection"}}}
 
   defp lookup(table, key, field) do
     case Map.fetch(table, key) do
