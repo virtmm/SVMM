@@ -16,7 +16,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
   - [ ] Capabilities for every guest architecture and machine type, not only the host's own
 - [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
 - [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
-- [~] Re-emit state after changes made outside SVMM: a 5 s poll sends changed and removed VMs (state, XML); libvirt lifecycle events are not used, and volumes, autostart and snapshots are not polled *(spec: `architecture.md` §4)*
+- [~] Re-emit state after changes made outside SVMM: libvirt lifecycle, device and metadata events trigger a comparison that sends changed and removed VMs (state, XML), seen in under a second; a comparison every minute is the safety net, and a connection without events polls every 5 s. Tried on a real libvirt host, including a libvirtd restart. Config-only edits that libvirt does not announce (`virsh setvcpus --config`) wait for the minute; volumes, autostart and snapshots are not covered *(spec: `architecture.md` §4)*
 - [ ] Error codes on command results: not found, unsupported, invalid params, invalid state and timeout exist; still missing denied and already exists *(spec: `grpc-api.md` §1)*
 - [ ] Progress results for long operations (create, clone, migrate, download, delete with storage)
 - [ ] Console byte streams (VNC, serial) restricted to the VM's own endpoint *(spec: `vm.md` §9.1, §9.2)*
@@ -205,7 +205,7 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 ## Found on the real libvirt host (see architecture §21.21)
 
 - [ ] Connection picker in the create-VM form (system or session connection of the host); today only the REST `agent_id` does it
-- [ ] Use libvirt lifecycle events (`virConnectDomainEventRegisterAny`) instead of, or as well as, the 5 s VM poll
+- [x] Use libvirt lifecycle events instead of, or as well as, the 5 s VM poll (`hypervisor.ChangeNotifier`, `internal/libvirt/events.go`); pool and network events are not used yet
 - [ ] Poll or listen for pool, network and volume changes made outside SVMM (the resources report is every 30 s, volumes only on request)
 - [ ] Proto comment of `HostHardware.uuid`: it is a hash of the machine id, not the id itself (needs `make generate`)
 - [ ] Offer virtio-scsi as the controller model of new SCSI disks in the form, and a stable boot order when a disk is added
