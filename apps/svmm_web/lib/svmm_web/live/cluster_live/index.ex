@@ -63,6 +63,7 @@ defmodule SvmmWeb.ClusterLive.Index do
   defp error_message(:blank_name), do: "The cluster name cannot be empty"
   defp error_message(:duplicate_name), do: "A cluster with that name already exists"
   defp error_message(:not_empty), do: "Only empty clusters can be deleted: move its hosts first"
+  defp error_message(:builtin), do: "The Default cluster is built in and cannot be deleted"
   defp error_message(:not_found), do: "That cluster no longer exists"
 
   @impl true

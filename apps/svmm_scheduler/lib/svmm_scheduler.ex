@@ -77,7 +77,7 @@ defmodule SvmmScheduler do
     {action, params, memory} =
       case source do
         {:xml, xml} ->
-          {:define_vm, %{xml: xml, start: start}, 0}
+          {:define_vm, %{xml: xml, start: start, new: true}, 0}
 
         {:spec, spec} ->
           {:create_vm, %{spec: spec, start: start}, Map.get(spec, :memory_bytes, 0)}

@@ -31,7 +31,6 @@ defmodule SvmmWeb.Permissions do
   }
 
   @open_events %{
-    SvmmWeb.ClusterLive.Show => :all,
     SvmmWeb.VmLive.Index => :all,
     SvmmWeb.HostLive.Index => :all,
     SvmmWeb.VmLive.Show => ~w(open_console close_console console_ended),

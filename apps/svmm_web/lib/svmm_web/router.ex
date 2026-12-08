@@ -72,6 +72,7 @@ defmodule SvmmWeb.Router do
     get "/clusters/:id", ClusterController, :show
     get "/clusters/:id/checks", ClusterController, :checks
     get "/clusters/:id/resources", ClusterController, :resources
+    post "/clusters/:id/adopt", ClusterController, :adopt
     patch "/clusters/:id", ClusterController, :update
     delete "/clusters/:id", ClusterController, :delete
 
@@ -99,6 +100,7 @@ defmodule SvmmWeb.Router do
     get "/vms", VmController, :index
     post "/vms", VmController, :create
     get "/vms/:agent_id/:uuid", VmController, :show
+    post "/vms/:agent_id/:uuid/adopt", VmController, :adopt
     delete "/vms/:agent_id/:uuid", VmController, :delete
     put "/vms/:agent_id/:uuid/xml", VmController, :update_xml
     post "/vms/:agent_id/:uuid/actions/:action", VmController, :power

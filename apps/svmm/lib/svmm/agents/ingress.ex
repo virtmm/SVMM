@@ -85,6 +85,7 @@ defmodule Svmm.Agents.Ingress do
   defp store(%Event{kind: :vm, payload: %{change: :removed, uuid: uuid}} = ev, _now)
        when is_binary(uuid) and uuid != "" do
     Topology.delete_vm(ev.agent_id, uuid)
+    Svmm.Workloads.unmark(uuid)
     VmStates.delete(ev.agent_id, uuid)
     VmUsage.delete(ev.agent_id, uuid)
   end
@@ -122,6 +123,7 @@ defmodule Svmm.Agents.Ingress do
 
     case Commands.complete(id, ev.agent_id, ev.payload) do
       :ok ->
+        mark_created(ev)
         :ok
 
       {:error, reason} ->
@@ -132,4 +134,17 @@ defmodule Svmm.Agents.Ingress do
   end
 
   defp store(%Event{}, _now), do: :ok
+
+  # A VM SVMM made is managed from its first minute, whatever else happens to its records.
+  defp mark_created(%Event{payload: %{status: :ok, command_id: id} = payload} = ev) do
+    with %{action: action, params: params} <- Commands.get(id),
+         true <- action == :create_vm or (action == :define_vm and params[:new] == true),
+         uuid when is_binary(uuid) and uuid != "" <- get_in(payload, [:data, "vm_uuid"]) do
+      Svmm.Workloads.mark(uuid, :created, agent_id: ev.agent_id)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp mark_created(_ev), do: :ok
 end

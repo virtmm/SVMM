@@ -15,7 +15,11 @@ defmodule SvmmWeb.ClusterLive.Show do
     case Inventory.get_cluster(id) do
       %{} = cluster ->
         if Policy.sees_cluster?(socket.assigns.principal, id) do
-          {:ok, socket |> assign(cluster: cluster, page_title: cluster.name) |> load()}
+          {:ok,
+           socket
+           |> assign(cluster: cluster, page_title: cluster.name)
+           |> assign(:operate?, Policy.allowed?(socket.assigns.principal, :operate))
+           |> load()}
         else
           {:ok, not_found(socket)}
         end
@@ -34,13 +38,25 @@ defmodule SvmmWeb.ClusterLive.Show do
   @impl true
   def handle_info(:reload, socket), do: {:noreply, load(socket)}
 
+  @impl true
+  def handle_event("adopt_all", _params, socket) do
+    {:ok, n} =
+      Inventory.adopt_cluster(socket.assigns.cluster.id, socket.assigns.current_user.username)
+
+    {:noreply, socket |> put_flash(:info, "#{n} VMs adopted.") |> load()}
+  end
+
   defp load(socket) do
     id = socket.assigns.cluster.id
     findings = ClusterCheck.for_cluster(id)
     hosts = Map.new(Inventory.list_hosts(), &{&1.uuid, &1})
 
+    externals =
+      Enum.count(Inventory.list_vms(), &(&1.cluster_id == id and &1.origin == :external))
+
     assign(socket,
       findings: findings,
+      externals: externals,
       resources: Svmm.ClusterResources.for_cluster(id),
       host_names: host_names(hosts)
     )
@@ -73,6 +89,32 @@ defmodule SvmmWeb.ClusterLive.Show do
         title={@cluster.name}
         subtitle="Do the hosts of this cluster agree on their networks and storage? A VM can only start or move where what it uses exists."
       />
+
+      <div
+        :if={@externals > 0}
+        id="externals"
+        class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+      >
+        <span>
+          {@externals} VM(s) of this cluster were not made by SVMM.
+          <.link
+            navigate={~p"/vms?filters[cluster]=#{@cluster.id}&filters[origin]=external"}
+            class="underline"
+          >
+            Show them
+          </.link>
+        </span>
+        <button
+          :if={@operate?}
+          type="button"
+          id="adopt-all"
+          phx-click="adopt_all"
+          data-confirm="Adopt every external VM of this cluster? SVMM will manage them."
+          class="rounded-md border border-primary/40 px-3 py-1 text-primary hover:bg-primary/10"
+        >
+          Adopt all
+        </button>
+      </div>
 
       <p id="checks-summary" class="mb-4 text-sm">
         <span class="font-medium text-error">{count(@findings, :error)} errors</span>

@@ -286,4 +286,109 @@ defmodule Svmm.InventoryTest do
       assert :ok = Inventory.delete_cluster(c.id)
     end
   end
+
+  describe "origin of a VM" do
+    setup do
+      on_exit(fn ->
+        for {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, "workloads/")),
+            do: EKV.delete(:svmm_cluster, key)
+      end)
+    end
+
+    defp track(agent, action, params) do
+      id = "cmd-" <> Base.encode16(:crypto.strong_rand_bytes(4))
+
+      :ok =
+        Svmm.Agents.Commands.track(
+          %Svmm.Agents.Command{id: id, action: action, params: params},
+          agent
+        )
+
+      id
+    end
+
+    @marker "<domain><metadata><svmm:vm xmlns:svmm=\"https://svmm.io/xmlns/vm/1\"><svmm:origin>created</svmm:origin></svmm:vm></metadata></domain>"
+
+    test "a VM nobody recorded is external, adopting makes it managed", %{system: a, host: h} do
+      register(a, h)
+      vm(a, "ext-1")
+
+      assert %{origin: :external, origin_source: nil} = Inventory.get_vm(a, "ext-1")
+
+      # No cluster, no adoption: the policies are per cluster.
+      assert Inventory.adopt_vm(a, "ext-1", "ann") == {:error, :no_cluster}
+
+      {:ok, c} = Inventory.create_cluster("C")
+      :ok = Inventory.assign_host(h, c.id)
+
+      assert :ok = Inventory.adopt_vm(a, "ext-1", "ann")
+      assert %{origin: :managed, origin_source: :adopted} = Inventory.get_vm(a, "ext-1")
+      assert %{by: "ann", source: :adopted} = Svmm.Workloads.get("ext-1")
+
+      assert Inventory.adopt_vm(a, "ext-1") == {:error, :already_managed}
+      assert Inventory.adopt_vm(a, "nope") == {:error, :not_found}
+    end
+
+    test "the marker in the XML makes a VM managed even without a record", %{system: a, host: h} do
+      register(a, h)
+      vm(a, "marked-1", %{xml: @marker})
+      assert %{origin: :managed, origin_source: :marker} = Inventory.get_vm(a, "marked-1")
+    end
+
+    test "a VM SVMM created is recorded from the command's result", %{system: a, host: h} do
+      register(a, h)
+      id = track(a, :create_vm, %{})
+
+      ingest(:command_result, a, %{
+        command_id: id,
+        status: :ok,
+        data: %{"vm_uuid" => "made-1", "name" => "made"}
+      })
+
+      assert %{source: :created} = Svmm.Workloads.get("made-1")
+    end
+
+    test "a VM defined from XML by SVMM is recorded too", %{system: a, host: h} do
+      register(a, h)
+      id = track(a, :define_vm, %{xml: "<domain/>", start: false, new: true})
+
+      ingest(:command_result, a, %{command_id: id, status: :ok, data: %{"vm_uuid" => "defd-1"}})
+      assert %{source: :created} = Svmm.Workloads.get("defd-1")
+    end
+
+    test "editing the XML of a VM does not adopt it", %{system: a, host: h} do
+      register(a, h)
+      id = track(a, :define_vm, %{xml: "<domain/>", start: false})
+
+      ingest(:command_result, a, %{
+        command_id: id,
+        status: :ok,
+        data: %{"vm_uuid" => "edited-1", "name" => "x"}
+      })
+
+      assert Svmm.Workloads.get("edited-1") == nil
+    end
+
+    test "adopting a cluster takes every external VM of it", %{system: a, host: h} do
+      register(a, h)
+      {:ok, c} = Inventory.create_cluster("C2")
+      :ok = Inventory.assign_host(h, c.id)
+      vm(a, "x1")
+      vm(a, "x2")
+      vm(a, "m1", %{xml: @marker})
+
+      assert {:ok, 2} = Inventory.adopt_cluster(c.id, "ann")
+      assert {:ok, 0} = Inventory.adopt_cluster(c.id, "ann")
+    end
+
+    test "removing a VM forgets its record", %{system: a, host: h} do
+      register(a, h)
+      {:ok, c} = Inventory.create_cluster("C3")
+      :ok = Inventory.assign_host(h, c.id)
+      vm(a, "gone-1")
+      :ok = Inventory.adopt_vm(a, "gone-1")
+      vm(a, "gone-1", %{change: :removed})
+      assert Svmm.Workloads.get("gone-1") == nil
+    end
+  end
 end

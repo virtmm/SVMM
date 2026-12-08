@@ -46,6 +46,17 @@ defmodule SvmmWeb.API.ClusterController do
     end
   end
 
+  @doc "Adopts every VM of the cluster that was not made by SVMM. Answers how many."
+  def adopt(conn, %{"id" => id}) do
+    conn = audit(conn, "cluster.adopt", id)
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, _cluster} <- visible_cluster(conn, id),
+         {:ok, n} <- Inventory.adopt_cluster(id, principal(conn).username) do
+      json(conn, %{adopted: n})
+    end
+  end
+
   def create(conn, %{"name" => name}) do
     conn = audit(conn, "cluster.create", name)
 
@@ -91,5 +102,9 @@ defmodule SvmmWeb.API.ClusterController do
 
   defp map_error({:error, :blank_name}), do: {:error, {:invalid, %{name: "can't be blank"}}}
   defp map_error({:error, :duplicate_name}), do: {:error, :conflict}
+
+  defp map_error({:error, :builtin}),
+    do: {:error, {:invalid, "The Default cluster is built in and cannot be deleted."}}
+
   defp map_error(other), do: other
 end

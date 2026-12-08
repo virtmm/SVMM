@@ -1732,6 +1732,27 @@ hence the grace period; fencing (§21.22: IPMI or Redfish, started by an operato
 3. `goodbye`, autostart, host-loss failover.
 4. Cordon, `migrate_vm`, compatibility checks.
 
+
+### 23.9 Management modes and VMs created outside SVMM (decided)
+
+**Step 1 is done** (mocks and the lab host): `Svmm.Workloads` keeps `workloads/<vm_uuid>` in EKV (`created` or `adopted`); the result of a `create_vm`, or of a `define_vm` with `new: true` (what `SvmmScheduler.create_vm/2` sends; an XML edit does not), records a VM as created; the agent writes `<svmm:origin>created</svmm:origin>` in the metadata of the XML it builds, and the server counts that marker as managed too (a hint: a hand copy of such an XML has it). `Svmm.Inventory` gives every VM `origin` (`managed`/`external`) and `origin_source`, `adopt_vm/3` and `adopt_cluster/2` adopt (a host outside any cluster refuses). The VM list shows an *external* badge and filters on origin (`?origin=` in REST), the VM page has an *Adopt* button, the cluster page counts external VMs and has *Adopt all*, REST `POST /vms/:agent_id/:uuid/adopt` and `POST /clusters/:id/adopt`. The built-in Default cluster (`Svmm.Topology.ensure_default_cluster/0`, id `default`) takes new hosts and, once at start, the hosts without a cluster; it cannot be deleted. The cluster mode itself (unmanaged is the only one) comes with step 2.
+
+Each cluster has a management mode:
+
+* **unmanaged**: nothing is reconciled; VMs are labelled and shown (today's behaviour plus the label).
+* **reactive**: only workloads marked `cluster-persistent` are reconciled (recreated, restarted, failed over). Other VMs are shown, labelled and never touched.
+* **full**: strict reconciliation. A VM found on a host of the cluster that has no workload is *quarantined*: stopped, its libvirt autostart disabled, its definition and disks kept, labelled `quarantined`. Undefining it is a separate, explicit action. Disks are never deleted automatically.
+
+**Origin.** Every VM is `managed` (created by SVMM, or adopted) or `external` (found without a record). The server record is the authority. A small `<metadata>` element in SVMM's own namespace carries the workload id in the domain XML, so a VM is recognised after the loss of the server's data and shows to `virsh` users; it never holds a secret, and XML edits must keep it. The server writes the workload first and assigns the VM's UUID itself (injected in the XML), so the VM's first event matches its record and is not taken for an external one.
+
+**Policies are per cluster, so adopting a VM needs a cluster.** A new host joins a built-in **Default** cluster, in *unmanaged* mode, until an operator moves it; hosts that are unassigned today move there once. Moving a host applies the mode of its new cluster. Adopting makes an external VM a workload of the host's cluster.
+
+**No loop.** Quarantine keeps the definition, and a stopped VM with autostart off does not come back after a libvirt restart. If something else keeps recreating or restarting VMs (a configuration management tool, a script), a circuit breaker stops acting after N actions on the same name or UUID in a window, marks it `blocked: recreated by something else` and raises an alert; the VM is stopped and left for the operator. An external VM must also be seen for a grace period, with the host fully synced, before any action.
+
+**Switching a cluster to full** is guarded: every VM already there is external, so the UI first offers *adopt all current VMs*, shows a preview of what would be quarantined, and the cluster starts in dry-run (it only reports what it would do) until the operator confirms. A per-cluster kill switch pauses the reconciler.
+
+Order: (1) origin label, shown in the VM list with a filter, an *Adopt* action and the Default cluster, no automatic change; (2) workload store, `cluster-persistent` and the reactive reconciler; (3) full mode with preview, quarantine, circuit breaker and kill switch; (4) failover with fencing (§23.4, §21.22).
+
 ### 23.7 CPU pinning, PCI and GPU passthrough (for SAP and similar)
 
 These tie a VM to hardware, in two different ways:

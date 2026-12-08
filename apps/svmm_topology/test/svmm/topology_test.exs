@@ -304,4 +304,62 @@ defmodule Svmm.TopologyTest do
     {:ok, _} = Topology.create_cluster("Lab")
     assert_receive :topology_changed
   end
+
+  describe "the Default cluster" do
+    setup do
+      Application.put_env(:svmm_topology, :default_cluster, true)
+
+      on_exit(fn ->
+        Application.put_env(:svmm_topology, :default_cluster, false)
+        EKV.delete(:topology_test, "topology/meta/default_cluster_migrated")
+      end)
+    end
+
+    test "a host that registers for the first time lands in it, and stays where it is moved" do
+      :ok = Topology.register("agent-d1", registration("host-d1"), @now)
+      id = Topology.default_cluster_id()
+      assert %{name: "Default"} = Topology.get_cluster(id)
+      assert Topology.get_host("host-d1").cluster_id == id
+
+      :ok = Topology.assign_host("host-d1", nil)
+      :ok = Topology.register("agent-d1", registration("host-d1"), @now)
+      assert Topology.get_host("host-d1").cluster_id == nil
+
+      {:ok, other} = Topology.create_cluster("Prod")
+      :ok = Topology.assign_host("host-d1", other.id)
+      :ok = Topology.register("agent-d1", registration("host-d1"), @now)
+      assert Topology.get_host("host-d1").cluster_id == other.id
+      :ok = Topology.assign_host("host-d1", nil)
+      :ok = Topology.delete_cluster(other.id)
+    end
+
+    test "it cannot be deleted" do
+      id = Topology.ensure_default_cluster()
+      assert Topology.delete_cluster(id) == {:error, :builtin}
+      assert Topology.get_cluster(id)
+    end
+
+    test "the migration moves the hosts without a cluster once" do
+      Application.put_env(:svmm_topology, :default_cluster, false)
+      :ok = Topology.register("agent-d2", registration("host-d2"), @now)
+      assert Topology.get_host("host-d2").cluster_id == nil
+      Application.put_env(:svmm_topology, :default_cluster, true)
+
+      :ok = Topology.migrate_default_cluster()
+      assert Topology.get_host("host-d2").cluster_id == Topology.default_cluster_id()
+
+      # An operator takes it out again: the next start leaves it out.
+      :ok = Topology.assign_host("host-d2", nil)
+      :ok = Topology.migrate_default_cluster()
+      assert Topology.get_host("host-d2").cluster_id == nil
+    end
+
+    test "a name already taken does not stop it from existing" do
+      {:ok, taken} = Topology.create_cluster("Default")
+      id = Topology.ensure_default_cluster()
+      assert Topology.get_cluster(id).name == "Default (built-in)"
+      :ok = Topology.delete_cluster(taken.id)
+      EKV.delete(:topology_test, "topology/clusters/default")
+    end
+  end
 end

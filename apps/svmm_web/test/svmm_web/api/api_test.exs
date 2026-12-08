@@ -1017,4 +1017,66 @@ defmodule SvmmWeb.APITest do
       assert json_response(resp, 502)["error"]["message"] =~ "ipmitool"
     end
   end
+
+  describe "origin and adoption" do
+    setup do
+      on_exit(fn ->
+        for {key, _v, _vsn} <- Enum.to_list(EKV.scan(:svmm_cluster, "workloads/")),
+            do: EKV.delete(:svmm_cluster, key)
+      end)
+    end
+
+    test "VMs show their origin, can be filtered by it, and adopted", %{
+      conn: conn,
+      users: u,
+      vm_a: vm
+    } do
+      secret = token(u, "power_user")
+
+      all = json_response(call(conn, :get, "/api/v1/vms", secret), 200)["vms"]
+      assert [%{"origin" => "external", "origin_source" => nil}] = all
+
+      external = json_response(call(conn, :get, "/api/v1/vms?origin=external", secret), 200)
+      assert length(external["vms"]) == 1
+
+      assert json_response(call(conn, :get, "/api/v1/vms?origin=managed", secret), 200)["vms"] ==
+               []
+
+      path = "/api/v1/vms/#{vm.agent}/#{vm.uuid}/adopt"
+      assert call(conn, :post, path, token(u, "viewer")).status == 403
+
+      adopted = json_response(call(conn, :post, path, secret), 200)
+      assert %{"origin" => "managed", "origin_source" => "adopted"} = adopted["vm"]
+
+      assert call(conn, :post, path, secret).status == 409
+      assert call(conn, :post, "/api/v1/vms/#{vm.agent}/nope/adopt", secret).status == 404
+
+      entries =
+        json_response(call(conn, :get, "/api/v1/audit", token(u, "admin")), 200)["entries"]
+
+      assert Enum.any?(entries, &(&1["action"] == "vm.adopt"))
+    end
+
+    test "a VM of another cluster cannot be adopted, and a cluster adopts its own", %{
+      conn: conn,
+      users: u,
+      a: a,
+      vm_b: other
+    } do
+      secret = token(u, "power_user")
+
+      assert call(conn, :post, "/api/v1/vms/#{other.agent}/#{other.uuid}/adopt", secret).status ==
+               404
+
+      assert call(conn, :post, "/api/v1/clusters/#{a.id}/adopt", token(u, "viewer")).status == 403
+
+      assert json_response(call(conn, :post, "/api/v1/clusters/#{a.id}/adopt", secret), 200) ==
+               %{"adopted" => 1}
+
+      assert json_response(call(conn, :post, "/api/v1/clusters/#{a.id}/adopt", secret), 200) ==
+               %{"adopted" => 0}
+
+      assert call(conn, :post, "/api/v1/clusters/nope/adopt", secret).status == 404
+    end
+  end
 end

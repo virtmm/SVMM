@@ -36,8 +36,12 @@ defmodule Svmm.Application do
     # Recovers from EKV refusing stale on-disk data (see Svmm.StaleStartup).
     case StaleStartup.start(start_tree, config) do
       {:ok, pid} ->
-        # Credentials live in EKV; only the primary writes them.
-        if role == :primary, do: EKVBackend.bootstrap()
+        # Credentials and the Default cluster live in EKV; only the primary writes them.
+        if role == :primary do
+          EKVBackend.bootstrap()
+          Svmm.Topology.migrate_default_cluster()
+        end
+
         {:ok, pid}
 
       {:error, {:stale_db_refused, message}} ->

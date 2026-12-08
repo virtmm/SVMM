@@ -35,7 +35,7 @@ defmodule Svmm.Inventory.QueryTest do
                %{"cluster" => "", "state" => "", "q" => "x"}
 
       assert Query.vm_filters(%{"host" => "h1"}) ==
-               %{"cluster" => "", "host" => "h1", "state" => "", "q" => ""}
+               %{"cluster" => "", "host" => "h1", "state" => "", "q" => "", "origin" => ""}
     end
 
     test "sort falls back to name ascending when invalid or incomplete" do

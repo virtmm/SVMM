@@ -21,7 +21,7 @@ defmodule Svmm.Agents.Command do
     * `:open_console` - `vm_uuid` and `session_key` (both required) and `kind` (`:vnc`, the
       default, or `:serial`); the agent opens a console tunnel to the server. Create the session with `Svmm.Console` first; the
       scheduler does (`SvmmScheduler.open_console/2`).
-    * `:define_vm` - `xml` (required, at most 1 MiB), `start` (boolean, default `false`); the agent
+    * `:define_vm` - `xml` (required, at most 1 MiB), `start` (boolean, default `false`) and `new` (boolean, default `false`: the VM is created by SVMM, not an edit of one that exists, so it becomes managed; it is not sent to the agent); the agent
       defines a VM from raw libvirt XML, untouched. The result data has `vm_uuid` and `name`.
     * `:create_vm` - `spec` (a normalized `Svmm.Agents.VmSpec`), `start` (boolean, default `false`);
       the agent builds the XML and the disk itself. Same result data.
@@ -197,8 +197,9 @@ defmodule Svmm.Agents.Command do
   defp normalize(:define_vm, params) do
     with xml when is_binary(xml) <- Map.get(params, :xml),
          true <- String.trim(xml) != "" and byte_size(xml) <= @max_xml,
-         start when is_boolean(start) <- Map.get(params, :start, false) do
-      {:ok, %{xml: xml, start: start}}
+         start when is_boolean(start) <- Map.get(params, :start, false),
+         new when is_boolean(new) <- Map.get(params, :new, false) do
+      {:ok, %{xml: xml, start: start, new: new}}
     else
       _ -> {:error, :invalid_params}
     end

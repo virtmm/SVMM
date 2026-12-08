@@ -56,6 +56,29 @@ defmodule Svmm.Inventory do
   end
 
   @doc """
+  Adopts an external VM: from now on SVMM manages it. The VM must be on a host of a cluster,
+  since the policies are per cluster. `{:error, :not_found | :no_cluster | :already_managed}`.
+  """
+  @spec adopt_vm(String.t(), String.t(), String.t() | nil) ::
+          :ok | {:error, :not_found | :no_cluster | :already_managed}
+  def adopt_vm(agent_id, uuid, by \\ nil) do
+    case get_vm(agent_id, uuid) do
+      nil -> {:error, :not_found}
+      %{origin: :managed} -> {:error, :already_managed}
+      %{cluster_id: nil} -> {:error, :no_cluster}
+      vm -> Svmm.Workloads.mark(vm.uuid, :adopted, agent_id: agent_id, by: by)
+    end
+  end
+
+  @doc "Adopts every external VM of a cluster. Answers how many."
+  @spec adopt_cluster(String.t(), String.t() | nil) :: {:ok, non_neg_integer()}
+  def adopt_cluster(cluster_id, by \\ nil) do
+    vms = for %{cluster_id: ^cluster_id, origin: :external} = vm <- list_vms(), do: vm
+    for vm <- vms, do: Svmm.Workloads.mark(vm.uuid, :adopted, agent_id: vm.agent_id, by: by)
+    {:ok, length(vms)}
+  end
+
+  @doc """
   Every agent connection with its liveness, host name and libvirt status.
   With `host: :none` only the connections that have no host (libvirt never worked).
   """
@@ -137,7 +160,8 @@ defmodule Svmm.Inventory do
       hosts: Map.new(Topology.list_hosts(), &{&1.uuid, &1}),
       connections: Topology.list_connections(),
       last_seen: registry_last_seen(),
-      vm_counts: Enum.frequencies_by(Topology.list_vms(), & &1.agent_id)
+      vm_counts: Enum.frequencies_by(Topology.list_vms(), & &1.agent_id),
+      workloads: Svmm.Workloads.all()
     }
   end
 
@@ -193,6 +217,15 @@ defmodule Svmm.Inventory do
         ),
       effective_state: if(alive?, do: state, else: :unknown_host_offline)
     })
+    |> put_origin(ctx)
+  end
+
+  # `origin`: `:managed` or `:external` (see `Svmm.Workloads`); `origin_source` says why.
+  defp put_origin(vm, ctx) do
+    case Svmm.Workloads.origin(vm.uuid, vm.xml, ctx.workloads) do
+      {:managed, source} -> Map.merge(vm, %{origin: :managed, origin_source: source})
+      :external -> Map.merge(vm, %{origin: :external, origin_source: nil})
+    end
   end
 
   defp display_name(%{hostname: name}) when name not in [nil, ""], do: name

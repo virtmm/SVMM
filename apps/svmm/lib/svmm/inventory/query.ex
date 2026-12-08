@@ -10,7 +10,7 @@ defmodule Svmm.Inventory.Query do
   Filters:
 
     * hosts: `"cluster"`, `"state"` (`"alive"` | `"offline"`), `"q"`
-    * VMs: `"cluster"`, `"host"` (host UUID), `"state"` (an effective state name), `"q"`
+    * VMs: `"cluster"`, `"host"` (host UUID), `"state"` (an effective state name), `"q"`, `"origin"` (`managed` or `external`)
 
   `"cluster"` is a cluster id or `"unassigned"`; `"q"` is a case-insensitive
   substring of the name, UUID, IP address or MAC. An empty string means no filter.
@@ -32,9 +32,9 @@ defmodule Svmm.Inventory.Query do
   @spec host_filters(map()) :: filters()
   def host_filters(params), do: take(params, ~w(cluster state q))
 
-  @doc ~S|Normalizes VM filter params into `%{"cluster", "host", "state", "q"}`.|
+  @doc ~S|Normalizes VM filter params into `%{"cluster", "host", "state", "q", "origin"}`.|
   @spec vm_filters(map()) :: filters()
-  def vm_filters(params), do: take(params, ~w(cluster host state q))
+  def vm_filters(params), do: take(params, ~w(cluster host state q origin))
 
   @doc ~S|Reads `"sort"` and `"dir"` from params; anything invalid gives the default (name, ascending).|
   @spec vm_sort(map()) :: sort()
@@ -76,6 +76,7 @@ defmodule Svmm.Inventory.Query do
     cluster_ok?(vm, filters) and
       (host == "" or vm.host_uuid == host) and
       vm_state_ok?(vm, filters) and
+      origin_ok?(vm, filters) and
       (text_ok?([vm.uuid, vm.name], filters) or address_ok?(vm, filters))
   end
 
@@ -92,6 +93,13 @@ defmodule Svmm.Inventory.Query do
       "alive" -> host.alive?
       "offline" -> not host.alive?
       _ -> true
+    end
+  end
+
+  defp origin_ok?(vm, filters) do
+    case get(filters, "origin") do
+      "" -> true
+      origin -> Atom.to_string(Map.get(vm, :origin, :external)) == origin
     end
   end
 

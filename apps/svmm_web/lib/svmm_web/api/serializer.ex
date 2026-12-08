@@ -58,6 +58,8 @@ defmodule SvmmWeb.API.Serializer do
       cluster_name: v.cluster_name,
       connection_type: v.connection_type,
       host_alive: v.alive?,
+      origin: v.origin,
+      origin_source: v.origin_source,
       usage: v.usage,
       # IP addresses found by the guest agent, DHCP lease or ARP; [] when none are known.
       addresses: Svmm.Agents.VmAddresses.get(v.agent_id, v.uuid),

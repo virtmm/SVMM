@@ -115,6 +115,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Workloads (desired state) in topology and a reconciler: replicas, `spread` required/preferred/none
 - [ ] Placement mode per workload: pinned (libvirt autostart, toggle) or cluster-managed (agent waits for the scheduler after reconnect)
 - [ ] `goodbye` event (reboot, poweroff, maintenance, agent_restart); `autostart` reported per VM; `set_autostart` and `undefine_vm` actions
+- [~] Cluster management modes (unmanaged, reactive, full) and VM origin: **step 1 done** (origin label, Adopt, built-in Default cluster for new hosts); the workload store with `cluster-persistent` and the reactive reconciler, then full mode with quarantine, preview and a circuit breaker, are not (design: architecture §23.9)
 - [ ] Cluster-managed restart: start on the same host when it returns, relocate after `restart_grace` if tagged, stop stale copies by generation
 - [ ] Host cordon and drain
 - [ ] `migrate_vm` action and host compatibility checks (CPU model, networks, pools, storage)

@@ -16,6 +16,7 @@ defmodule SvmmWeb.API.VmController do
         |> filter(:cluster_id, params["cluster_id"])
         |> filter(:host_uuid, params["host_uuid"])
         |> filter(:effective_state, params["state"] && String.to_existing_atom(params["state"]))
+        |> origin_filter(params["origin"])
 
       json(conn, %{vms: Enum.map(vms, &Serializer.vm/1)})
     end
@@ -94,6 +95,26 @@ defmodule SvmmWeb.API.VmController do
     end
   end
 
+  @doc """
+  Adopts a VM that was not made by SVMM, so that SVMM manages it. The VM's host must be in a
+  cluster (the policies are per cluster).
+  """
+  def adopt(conn, %{"agent_id" => agent_id, "uuid" => uuid}) do
+    conn = audit(conn, "vm.adopt", uuid)
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
+         :ok <- adopt_result(Inventory.adopt_vm(agent_id, uuid, principal(conn).username)) do
+      json(conn, %{vm: Serializer.vm(Inventory.get_vm(vm.agent_id, vm.uuid))})
+    end
+  end
+
+  defp adopt_result({:error, :no_cluster}),
+    do: {:error, {:invalid, "The host is in no cluster: put it in one first."}}
+
+  defp adopt_result({:error, :already_managed}), do: {:error, :conflict}
+  defp adopt_result(other), do: other
+
   def power(conn, %{"agent_id" => agent_id, "uuid" => uuid, "action" => name}) do
     conn = audit(conn, "vm.#{name}", uuid)
 
@@ -132,6 +153,11 @@ defmodule SvmmWeb.API.VmController do
   end
 
   # --- helpers ---
+
+  defp origin_filter(vms, origin) when origin in ["managed", "external"],
+    do: Enum.filter(vms, &(Atom.to_string(&1.origin) == origin))
+
+  defp origin_filter(vms, _origin), do: vms
 
   # `q`: part of the name, UUID, an IP address or a MAC.
   defp search(vms, q) when is_binary(q) and q != "",

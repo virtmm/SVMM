@@ -35,6 +35,8 @@ defmodule Svmm.Topology do
   @connections "topology/connections/"
   @vms "topology/vms/"
   @topic "topology"
+  @default_cluster_id "default"
+  @meta_migrated "topology/meta/default_cluster_migrated"
 
   @type host :: map()
   @type connection :: map()
@@ -72,9 +74,13 @@ defmodule Svmm.Topology do
     end
   end
 
-  @doc "Deletes a cluster. Refused while any host is assigned to it."
-  @spec delete_cluster(String.t()) :: :ok | {:error, :not_found | :not_empty}
+  @doc "Deletes a cluster. Refused while any host is assigned to it, and for the built-in Default cluster."
+  @spec delete_cluster(String.t()) :: :ok | {:error, :not_found | :not_empty | :builtin}
   def delete_cluster(id) do
+    if id == @default_cluster_id, do: {:error, :builtin}, else: do_delete_cluster(id)
+  end
+
+  defp do_delete_cluster(id) do
     with {:ok, _cluster} <- fetch_cluster(id) do
       if Enum.any?(list_hosts(), &(&1.cluster_id == id)) do
         {:error, :not_empty}
@@ -106,6 +112,64 @@ defmodule Svmm.Topology do
       changed()
     end
   end
+
+  # --- The Default cluster ---
+
+  @doc """
+  The id of the built-in Default cluster, where a host lands when it registers for the first
+  time, so that it has a cluster (and the policies of one) before an operator sorts it out.
+  """
+  @spec default_cluster_id() :: String.t()
+  def default_cluster_id, do: @default_cluster_id
+
+  @doc """
+  Creates the Default cluster when it does not exist and returns its id; `nil` when the feature
+  is off (`config :svmm_topology, default_cluster: false`).
+  """
+  @spec ensure_default_cluster() :: String.t() | nil
+  def ensure_default_cluster do
+    cond do
+      not Application.get_env(:svmm_topology, :default_cluster, true) ->
+        nil
+
+      get_cluster(@default_cluster_id) != nil ->
+        @default_cluster_id
+
+      true ->
+        name = if name_taken?("Default"), do: "Default (built-in)", else: "Default"
+
+        :ok =
+          EKV.put(ekv(), @clusters <> @default_cluster_id, %Cluster{
+            id: @default_cluster_id,
+            name: name,
+            created_at: DateTime.utc_now()
+          })
+
+        changed()
+        @default_cluster_id
+    end
+  end
+
+  @doc """
+  Once, moves the hosts that have no cluster into the Default cluster (the hosts that were
+  registered before it existed). A host an operator takes out of every cluster later stays out.
+  """
+  @spec migrate_default_cluster() :: :ok
+  def migrate_default_cluster do
+    with id when is_binary(id) <- ensure_default_cluster(),
+         nil <- EKV.get(ekv(), @meta_migrated) do
+      for %{cluster_id: nil} = host <- list_hosts(),
+          do: :ok = EKV.put(ekv(), @hosts <> host.uuid, %{host | cluster_id: id})
+
+      :ok = EKV.put(ekv(), @meta_migrated, true)
+      changed()
+    end
+
+    :ok
+  end
+
+  defp name_taken?(name),
+    do: Enum.any?(list_clusters(), &(String.downcase(&1.name) == String.downcase(name)))
 
   # --- Hosts and connections ---
 
@@ -142,7 +206,7 @@ defmodule Svmm.Topology do
       memory_bytes: Map.get(hw, :memory_bytes, 0),
       nics: Map.get(hw, :nics, []),
       capabilities: Map.get(hw, :capabilities, %{}),
-      cluster_id: previous && previous.cluster_id,
+      cluster_id: if(previous, do: previous.cluster_id, else: ensure_default_cluster()),
       first_seen: (previous && previous.first_seen) || now
     }
 

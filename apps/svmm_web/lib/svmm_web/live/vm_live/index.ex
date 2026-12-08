@@ -189,6 +189,20 @@ defmodule SvmmWeb.VmLive.Index do
               {Format.state_label(s)}
             </option>
           </select>
+          <div>
+            <label for="f_origin" class="block text-xs font-medium text-base-content/60">Origin</label>
+            <select
+              id="f_origin"
+              name="filters[origin]"
+              class="mt-1 rounded-lg border border-base-300 bg-base-100 px-3 py-1.5 text-sm"
+            >
+              <option value="" selected={@filters["origin"] == ""}>All</option>
+              <option value="managed" selected={@filters["origin"] == "managed"}>Managed</option>
+              <option value="external" selected={@filters["origin"] == "external"}>
+                External (not made by SVMM)
+              </option>
+            </select>
+          </div>
         </div>
       </form>
 
@@ -230,6 +244,14 @@ defmodule SvmmWeb.VmLive.Index do
                 >
                   {vm.name}
                 </.link>
+                <span
+                  :if={vm.origin == :external}
+                  id={"origin-#{vm.uuid}"}
+                  class="ml-2 rounded-full border border-warning/50 px-2 py-0.5 text-xs text-warning"
+                  title="Found on the host, not made by SVMM"
+                >
+                  external
+                </span>
               </td>
               <td class="px-4 py-2 font-mono text-xs text-base-content/60">{vm.uuid}</td>
               <td class="px-4 py-2"><.state_badge state={vm.effective_state} /></td>

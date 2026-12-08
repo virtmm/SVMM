@@ -290,6 +290,11 @@ defmodule SvmmWeb.VmLive.Show do
   defp attachable_buses(buses, true), do: Enum.reject(buses, &(&1 in ~w(ide sata fdc)))
   defp attachable_buses(buses, false), do: buses
 
+  defp origin_text(%{origin: :managed, origin_source: :created}), do: "managed (created by SVMM)"
+  defp origin_text(%{origin: :managed, origin_source: :adopted}), do: "managed (adopted)"
+  defp origin_text(%{origin: :managed}), do: "managed (marked as made by SVMM)"
+  defp origin_text(_vm), do: "external (not made by SVMM)"
+
   defp running?(vm), do: vm.alive? and vm.effective_state in [:running, :blocked, :paused]
 
   # The agent refused to open the console (VM off, no VNC, ...): close the panel and say why.
@@ -307,6 +312,17 @@ defmodule SvmmWeb.VmLive.Show do
   defp console_result(socket, _record), do: socket
 
   @impl true
+  def handle_event("adopt", _params, socket) do
+    %{agent_id: agent_id, uuid: uuid} = socket.assigns
+
+    case Inventory.adopt_vm(agent_id, uuid, socket.assigns.current_user.username) do
+      :ok -> {:noreply, socket |> put_flash(:info, "VM adopted: SVMM manages it now.") |> load()}
+      {:error, :already_managed} -> {:noreply, load(socket)}
+      {:error, :no_cluster} -> {:noreply, put_flash(socket, :error, "The host is in no cluster.")}
+      {:error, _} -> {:noreply, put_flash(socket, :error, "That VM is not available.")}
+    end
+  end
+
   def handle_event("open_console", params, socket) do
     %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
     kind = if params["kind"] == "serial", do: :serial, else: :vnc
@@ -825,6 +841,27 @@ defmodule SvmmWeb.VmLive.Show do
         <div class="bg-base-100 px-4 py-3">
           <dt class="text-xs text-base-content/60">Cluster</dt>
           <dd>{@vm.cluster_name}</dd>
+        </div>
+        <div id="vm-origin" class="bg-base-100 px-4 py-3">
+          <dt class="text-xs text-base-content/60">Origin</dt>
+          <dd>
+            {origin_text(@vm)}
+            <button
+              :if={@vm.origin == :external and @operate? and @vm.cluster_id != nil and not @removed?}
+              type="button"
+              id="adopt-vm"
+              phx-click="adopt"
+              class="ml-2 rounded-md border border-primary/40 px-2 py-0.5 text-xs text-primary hover:bg-primary/10"
+            >
+              Adopt
+            </button>
+            <span
+              :if={@vm.origin == :external and @vm.cluster_id == nil}
+              class="ml-2 text-xs text-base-content/60"
+            >
+              (the host is in no cluster: put it in one to adopt the VM)
+            </span>
+          </dd>
         </div>
         <div class="bg-base-100 px-4 py-3">
           <dt class="text-xs text-base-content/60">Connection</dt>
