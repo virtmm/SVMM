@@ -59,9 +59,9 @@ defp deps do
   [
     {:svmm, in_umbrella: true},
     # Shared wire contract (generated protobuf + CloudEvents helpers).
-    # Local path until published; then:
-    #   {:svmm_proto, github: "virtmm/svmm-proto", sparse: "elixir", tag: "vX.Y.Z"}
-    {:svmm_proto, path: "../../../svmm-proto/elixir"},
+    # Pinned to a release tag, never main. To work on the contract at the same time, temporarily use
+    #   {:svmm_proto, path: "../../../svmm-proto/elixir"}
+    {:svmm_proto, github: "virtmm/svmm-proto", sparse: "elixir", tag: "v0.1.0"},
     {:grpc_server, "~> 1.1"}
   ]
 end
