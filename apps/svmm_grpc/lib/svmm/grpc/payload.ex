@@ -6,6 +6,7 @@ defmodule Svmm.Grpc.Payload do
   """
 
   alias Svmm.Agent.V1.{
+    CommandProgress,
     CommandResult,
     DomainCapabilities,
     Heartbeat,
@@ -98,6 +99,20 @@ defmodule Svmm.Grpc.Payload do
       error_code: error_code(result.error_code),
       message: result.message,
       data: result.data
+    }
+  end
+
+  # How far a long command has got. The command's id is a CloudEvent attribute: the caller adds
+  # `:command_id`. `percent` is nil when the agent cannot tell.
+  def from_proto(:command_progress, %CommandProgress{} = p) do
+    %{
+      step: p.step,
+      message: p.message,
+      percent: p.percent,
+      bytes_done: p.bytes_done,
+      bytes_total: p.bytes_total,
+      step_index: p.step_index,
+      step_count: p.step_count
     }
   end
 
@@ -195,6 +210,12 @@ defmodule Svmm.Grpc.Payload do
   defp error_code(:ERROR_CODE_TIMEOUT), do: :timeout
   defp error_code(:ERROR_CODE_INTERNAL), do: :internal
   defp error_code(:ERROR_CODE_INVALID_STATE), do: :invalid_state
+  defp error_code(:ERROR_CODE_ALREADY_EXISTS), do: :already_exists
+  defp error_code(:ERROR_CODE_IN_USE), do: :in_use
+  defp error_code(:ERROR_CODE_BUSY), do: :busy
+  defp error_code(:ERROR_CODE_NO_SPACE), do: :no_space
+  defp error_code(:ERROR_CODE_PERMISSION_DENIED), do: :permission_denied
+  defp error_code(:ERROR_CODE_CANCELLED), do: :cancelled
   defp error_code(_), do: nil
 
   defp host(nil), do: nil

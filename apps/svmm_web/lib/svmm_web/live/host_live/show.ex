@@ -15,6 +15,7 @@ defmodule SvmmWeb.HostLive.Show do
   alias SvmmWeb.Format
 
   import SvmmWeb.FencingComponents, only: [fencing_panel: 1]
+  import SvmmWeb.CommandComponents, only: [running_commands: 1]
 
   @network_ops %{
     "start" => :start,
@@ -84,40 +85,53 @@ defmodule SvmmWeb.HostLive.Show do
   @impl true
   def handle_info(:reload, socket), do: {:noreply, load(socket)}
 
-  # What the agent answered to a network command asked from this page.
-  def handle_info({:command_updated, %{action: action, status: status} = record}, socket)
-      when action in @network_actions and status != :pending do
+  def handle_info({:command_updated, record}, socket) do
     if own_connection?(socket, record.agent_id) do
-      {:noreply, network_flash(socket, record)}
+      {:noreply, socket |> assign_running() |> command_update(record)}
     else
       {:noreply, socket}
     end
   end
 
+  def handle_info(_other, socket), do: {:noreply, socket}
+
+  # What the agent answered to a network command asked from this page.
+  defp command_update(socket, %{action: action, status: status} = record)
+       when action in @network_actions and status != :pending,
+       do: network_flash(socket, record)
+
   # What the agent answered to a pool command asked from this page.
-  def handle_info({:command_updated, %{action: action, status: status} = record}, socket)
-      when action in @pool_actions and status != :pending do
-    cond do
-      not own_connection?(socket, record.agent_id) -> {:noreply, socket}
-      status == :ok -> {:noreply, put_flash(socket, :info, "Storage pool updated.")}
-      true -> {:noreply, put_flash(socket, :error, "Storage pool: " <> failure_text(record))}
-    end
+  defp command_update(socket, %{action: action, status: status} = record)
+       when action in @pool_actions and status != :pending do
+    if status == :ok,
+      do: put_flash(socket, :info, "Storage pool updated."),
+      else: put_flash(socket, :error, "Storage pool: " <> failure_text(record))
   end
 
   # What the agent answered to a volume command: silence for a listing that worked (the volumes
   # arrive as a report), a message otherwise.
-  def handle_info({:command_updated, %{action: action, status: status} = record}, socket)
-      when action in @volume_actions and status != :pending do
+  defp command_update(socket, %{action: action, status: status} = record)
+       when action in @volume_actions and status != :pending do
     cond do
-      not own_connection?(socket, record.agent_id) -> {:noreply, socket}
-      status != :ok -> {:noreply, put_flash(socket, :error, "Volumes: " <> failure_text(record))}
-      action == :delete_volume -> {:noreply, put_flash(socket, :info, "Volume deleted.")}
-      action == :change_volume -> {:noreply, put_flash(socket, :info, "Volume updated.")}
-      true -> {:noreply, socket}
+      status != :ok -> put_flash(socket, :error, "Volumes: " <> failure_text(record))
+      action == :delete_volume -> put_flash(socket, :info, "Volume deleted.")
+      action == :change_volume -> put_flash(socket, :info, "Volume updated.")
+      true -> socket
     end
   end
 
-  def handle_info(_other, socket), do: {:noreply, socket}
+  defp command_update(socket, _other), do: socket
+
+  # The operations of this host's connections that have not finished, with their progress.
+  defp assign_running(socket) do
+    running =
+      for conn <- socket.assigns.host.connections,
+          cmd <- Commands.list(conn.agent_id),
+          cmd.status == :pending,
+          do: cmd
+
+    assign(socket, :running, running)
+  end
 
   @impl true
   def handle_async(:fencing, {:ok, {what, result}}, socket) do
@@ -166,13 +180,41 @@ defmodule SvmmWeb.HostLive.Show do
 
   defp failure_text(_record), do: "the command failed."
 
+  # "Cluster updated", and what happened to the host's VMs.
+  defp moved_text(%{adopted: 0, held: []}), do: "Cluster updated"
+
+  defp moved_text(%{adopted: n, held: held}) do
+    adopted = if n > 0, do: " #{n} VM(s) adopted.", else: ""
+
+    left =
+      Enum.map_join(held, "", fn h ->
+        " #{h.name} was left external: #{Enum.map_join(h.reasons, ", ", &Svmm.Adoption.reason_text/1)}."
+      end)
+
+    "Cluster updated." <> adopted <> left
+  end
+
+  # Why the cluster will not take this host: what differs, one finding per sentence.
+  defp incompatible_text(findings) do
+    "This host is not like the hosts of that cluster, so a VM could not run on all of them. " <>
+      Enum.map_join(findings, " ", & &1.message)
+  end
+
   @impl true
   def handle_event("assign", %{"cluster_id" => cluster_id}, socket) do
     cluster_id = if cluster_id == "", do: nil, else: cluster_id
 
-    case Inventory.assign_host(socket.assigns.uuid, cluster_id) do
-      :ok -> {:noreply, socket |> put_flash(:info, "Cluster updated") |> load()}
-      {:error, _} -> {:noreply, put_flash(socket, :error, "Could not assign the host")}
+    opts = [by: socket.assigns.current_user.username]
+
+    case Inventory.import_host(socket.assigns.uuid, cluster_id, opts) do
+      {:ok, report} ->
+        {:noreply, socket |> put_flash(:info, moved_text(report)) |> load()}
+
+      {:error, {:incompatible, findings}} ->
+        {:noreply, put_flash(socket, :error, incompatible_text(findings))}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not assign the host")}
     end
   end
 
@@ -535,6 +577,7 @@ defmodule SvmmWeb.HostLive.Show do
         |> assign(:vms, vms)
         |> assign(:storage_alerts, Svmm.ClusterCheck.for_host(host.uuid, now))
         |> assign_fencing(host.uuid)
+        |> assign_running()
         |> assign(
           :clusters,
           Inventory.list_clusters() |> SvmmWeb.Scope.clusters(socket.assigns.principal)
@@ -620,6 +663,8 @@ defmodule SvmmWeb.HostLive.Show do
           {f.message}
         </li>
       </ul>
+
+      <.running_commands commands={@running} />
 
       <section class="mb-8" aria-labelledby="host-vms-title">
         <h2

@@ -1342,7 +1342,7 @@ domain) is replaced by the CloudEvents contract of section 21.
 | Gates | A feature is offered only if libvirt says so (domain capabilities, hypervisor capabilities, libvirt version, connection type, VM state, persistent or transient). The agent reports these in its registration or a capabilities event and the UI hides or disables the action with a reason. |
 | Events | Each mutation produces a state event (as `vm.v1` does). libvirt has no event for some changes (snapshots, volumes, autostart, migration of the source); the agent re-emits state itself after those. |
 | Errors | A command result carries the libvirt error text plus a coarse code (not found, denied, invalid state, invalid argument, already exists, other) so the UI can react without parsing text. |
-| Long operations | Create, install, clone, migrate, download and delete-with-storage need progress. Model them as one command plus a series of progress results correlated to the command id (not yet in the contract). |
+| Long operations | Create, install, clone, migrate, download and delete-with-storage need progress. Done: one command plus `CommandProgress` events correlated to the command id (§21.24). |
 | Secrets | Never store passwords or password hashes in the domain XML or in topology. Console credentials are per-session and never persisted. |
 
 ### 22.2 Catalogue
@@ -1371,7 +1371,7 @@ Detail for each row is in the named file of `docs/cockpit-spec/`.
 | Define and delete VM (with snapshots, NVRAM, optional disk removal) | ⬜ |
 | Clone (copy disks, new UUID/MAC/NVRAM) | ⬜ |
 | Migrate (live, peer-to-peer, persistent or temporary, shared or copied storage) | ⬜ |
-| "Operation in progress" state while a command is pending | ⬜ (the pending command record already exists) |
+| "Operation in progress" state while a command is pending | ✅ progress on the VM, create and host pages (§21.24) |
 | VM start time for confirm dialogs | ⬜ |
 
 **VM configuration** (`vm.md` sections 6 and 9)
@@ -2000,6 +2000,41 @@ The server serves HTTPS itself; a reverse proxy is optional. `WEB_TLS` (read in 
 The redirect is `SvmmWeb.Plugs.ForceHTTPS`, the first plug of the endpoint, driven by `config :svmm_web, :web_tls, mode:, https_port:`. It trusts `X-Forwarded-Proto` only in `proxy` mode, so on the plain port of a `true` setup a client cannot claim HTTPS. `localhost` and `127.0.0.1` are exempt in every mode (health checks, local `curl`).
 
 Not done: reload of the certificate without a restart, ACME/Let's Encrypt, and a dedicated `WEB_HSTS` setting. A browser that saw HSTS for a name keeps using HTTPS for it (on any port) for a year, which matters when someone later switches to `WEB_TLS=false`; the wiki says how to clear it. `check_origin` of the sockets still compares the page's host with `PHX_HOST`, so the live pages need to be opened by that name.
+### 10.4 Who may join, and what a replica holds (current state and plan)
+
+**Today.** A replica joins with the Erlang cookie alone. The primary has no allowlist and no approval step; every write reaches every connected node, and a copy of `EKV_DATA_DIR` is plain SQLite. Stored secrets: user passwords as PBKDF2-SHA256 (`pbkdf2-sha256$210000$salt$hash`), API tokens as a SHA-256 digest, BMC passwords as AES-256-GCM under a key derived from `secret_key_base`; nothing else is encrypted. The cookie also gives code execution on the primary, so it is the root credential of the installation. The runbook is in the wiki ("What a replica can read, and who can become one").
+
+**Planned, in this order** (none is implemented; keep new code from assuming that "any node with the cookie is trusted"):
+
+1. *Fencing key apart from `secret_key_base`* (`FENCING_KEY`, config `:svmm, :fencing_key`). `Svmm.Fencing.Secret` takes the key from there; a replica's `/etc/svmm.conf` does not hold it, the operator adds it to the primary configuration at promotion. Without it the server starts, fencing reports "cannot decrypt" (it must never crash the node or the host page), and an admin can re-enter the passwords. One-time migration: with both keys present, entries are decrypted with the old derived key and written again under the new one.
+2. *Allowlist of replicas*: `REPLICA_NODES=replica@10.0.0.2,...` on the primary; the primary disconnects every other node that joins distribution (`:net_kernel.monitor_nodes` plus `Node.disconnect/1`), and logs and audits the attempt. Node names are self-declared, so this stops mistakes, not an attacker with the cookie.
+3. *TLS for Erlang distribution with client certificates* (`-proto_dist inet_tls`, `-ssl_dist_optfile`), from the private CA of the agent channel (§21.17). The node name is the certificate's common name; a node without a certificate from the CA cannot join, so the cookie alone is no longer enough. Needs a node-certificate script next to `scripts/dev-pki.sh`, and release flags (`rel/` `vm.args`). This also gives revocation per node when combined with the allowlist.
+4. *Approval in the UI*: a pending replica (connected, certificate valid, not on the list) is shown to an admin who approves it, which adds it to the allowlist. Data must not flow before approval, which is only meaningful after step 3.
+
+Design constraints: promotion stays manual (§10.1); a replica must still be promotable with the data it has, so nothing in steps 1 to 4 may put data a promoted primary needs only on the old primary; a 3-node primary cluster (§10.2) will make every voting member a full member, so the allowlist must be a list of nodes, not "one primary and N observers".
+
+
+### 21.24 Error codes and progress of long operations
+
+**Error codes.** `CommandResult.error_code` has, besides the first seven values, `ALREADY_EXISTS`, `IN_USE`, `BUSY`, `NO_SPACE`, `PERMISSION_DENIED` and `CANCELLED` (8-13, additive; an old server reads an unknown number as unspecified). The agent classifies in one place: `hypervisor.Classifier` maps libvirt error numbers (and, for the cases libvirt reports as a generic failure, a few text patterns) to sentinel errors, and the command handler's `fromError` turns a sentinel into the proto code. Code that fails with a plain error stays `HYPERVISOR_ERROR`. The server keeps the code as an atom in `result.error_code`; the REST API returns it as a string in `result`, and the UI shows the message.
+
+**Progress.** `CommandProgress` (`io.svmm.command.progress.v1`, `correlationid` = command id) is sent by the agent while a command runs: `step`, `message`, `percent` (optional, so unknown differs from 0), `bytes_done`, `bytes_total`, `step_index`, `step_count`. It is at-most-once and the newest replaces the older; the agent sends at most one every 500 ms (`internal/progress`, carried in the context of the command). Volume copies have no libvirt progress, so the agent estimates it by polling the allocation of the destination volume every 2 s. `Ingress` stores it in `Svmm.Agents.Commands` (`progress/4`; only while the command is pending, from the agent that owns it) and broadcasts `{:command_updated, record}` on the `"commands"` topic; it is deliberately **not** broadcast on `"agents"`, so progress does not reload every inventory page. Consumers: `GET /api/v1/commands[/id]` (`progress`), the VM page (recent actions), the Create VM page and the host page (`Running now`), all through `SvmmWeb.CommandComponents`.
+
+**API coverage.** Everything of the web UI except consoles is in the REST API. The Server page is `GET /api/v1/server` (admin), and the host carries its `capabilities`.
+
+### 21.25 Homogeneous clusters
+
+A cluster is the set of hosts a VM can be created on and, later, migrated to, so its hosts must be alike; only a VM with a device of one host (PCI or USB passthrough) is tied to a host. `Svmm.ClusterCompat` (pure) compares what the hosts reported: **errors** for what a VM made with the feature could not do elsewhere (guest architectures, hypervisor, hardware virtualization, CPU vendor, default machine type, UEFI, TPM, VNC, SPICE, disk buses, snapshots, virtiofs, image formats, helper tools), **warnings** for what only risks a migration (CPU model and generation, hypervisor and libvirt versions). Hosts without reported capabilities are skipped, never guessed. `Svmm.ClusterCheck.check/3` includes the findings (kind `:host_incompatible`), so the cluster page and `GET /clusters/:id/checks` show them.
+
+**Enforcement.** `Svmm.Inventory.assign_host/2` refuses a host that would add an error the cluster did not have (`{:error, {:incompatible, findings}}`: UI flash, REST 409 `incompatible_host` with `differences`); warnings never block and leaving a cluster is always allowed. The Default cluster is a waiting room and has no cluster features: no findings (`ClusterCheck.for_cluster/1` is `[]`), no compatibility check on joining, and `SvmmWeb`/`Placement.choose_host/4` never picks its hosts automatically, so a VM is created there only by naming the host. Migration and cluster scheduling will follow the same rule.
+
+**Not done.** VMs are built with `host-passthrough` (migratable), so a live migration needs equal CPUs: a cluster-wide baseline CPU model (`virConnectBaselineCPU`) would let different generations mix. A host that drifts (a package removed) is only reported.
+
+### 21.26 Adopting the VMs of an imported host
+
+`Svmm.Inventory.import_host/3` (UI host page, `PUT /hosts/:uuid/cluster`) is `assign_host/2` plus `Svmm.Adoption.import_host/2`: the external VMs of the host are adopted (`Workloads` record `source: :adopted, via: :import, by`), except those that are **held** with reasons: `host_not_reported`, `unsettled` (state unknown or crashed), `passthrough` (`<hostdev>`), `local_storage` and `missing_network` (only when the cluster has other hosts that reported; `ClusterCheck.vm_blockers/3`), `duplicate_identity` (UUID or MAC on a VM of another host). The Default cluster adopts nothing. `unadopt_vm/2` releases an adopted VM (REST `DELETE /vms/:agent/:uuid/adopt`). The VM list is unchanged otherwise: a held VM stays `external`, and *Adopt* / *Adopt all* still adopt it by hand.
+
+**Not detectable**: a VM that another tool also manages; a transient domain (the agent lists defined domains only). **Not done**: adopted VMs have no policy yet (step 2), so they start in observe mode by definition; a retry of the held list after the host reports (today: *Adopt all*).
 
 ### 21.17 Mutual TLS of the agent channel
 

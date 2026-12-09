@@ -36,10 +36,16 @@ defmodule Svmm.ClusterCheck do
   @shared_pool_types ~w(netfs iscsi iscsi-direct rbd gluster sheepdog zfs)
   # A pool with less free space than this share of its capacity is a warning, half of it an error.
   @low_free 0.10
+  @default_cluster Svmm.Topology.default_cluster_id()
 
   @doc "The findings of a cluster, computed from the current inventory."
   @spec for_cluster(String.t(), DateTime.t()) :: [finding()]
-  def for_cluster(cluster_id, now \\ DateTime.utc_now()) do
+  def for_cluster(cluster_id, now \\ DateTime.utc_now())
+
+  # The Default cluster is a waiting room, not a cluster: its hosts need not agree on anything.
+  def for_cluster(cluster_id, _now) when cluster_id == @default_cluster, do: []
+
+  def for_cluster(cluster_id, now) do
     hosts = Enum.filter(Inventory.list_hosts(now), &(&1.cluster_id == cluster_id))
     run(hosts, now)
   end
@@ -98,6 +104,7 @@ defmodule Svmm.ClusterCheck do
     uses = vm_uses(vms)
 
     (not_reported(views) ++
+       Svmm.ClusterCompat.check(hosts) ++
        network_findings(reported, uses) ++
        bridge_findings(reported, uses) ++
        pool_findings(reported) ++
@@ -106,6 +113,39 @@ defmodule Svmm.ClusterCheck do
        duplicate_mac_findings(uses) ++
        duplicate_ip_findings(vms, ips))
     |> Enum.sort_by(&{severity_rank(&1.severity), &1.kind, &1.subject})
+  end
+
+  @doc """
+  Why a VM could not run on the other hosts of its cluster, from what they reported:
+  `:local_storage` (every disk is on storage only its host has) and `:missing_network` (a virtual
+  network or bridge it uses is absent from a host that reported). `view` is the VM's host and
+  `others` the other hosts of the cluster, both as `host_view/1`; a host that has not reported is
+  not counted against the VM. With no other host there is nowhere to move to, so no reason.
+  """
+  @spec vm_blockers(map(), map(), [map()]) :: [:local_storage | :missing_network]
+  def vm_blockers(vm, view, others) do
+    others = Enum.filter(others, & &1.reported?)
+
+    if others == [] do
+      []
+    else
+      [use] = vm_uses([vm])
+
+      local? = use.disks != [] and Enum.all?(use.disks, &local_path?(view.pools, &1))
+
+      missing_net? =
+        Enum.any?(others, fn o ->
+          names = MapSet.new(o.networks, & &1.name)
+
+          bridges =
+            o.interfaces |> Enum.filter(&(&1.kind == "bridge")) |> MapSet.new(& &1.name)
+
+          not MapSet.subset?(MapSet.new(use.networks), names) or
+            (o.interfaces != [] and not MapSet.subset?(MapSet.new(use.bridges), bridges))
+        end)
+
+      Enum.filter([local? && :local_storage, missing_net? && :missing_network], & &1)
+    end
   end
 
   defp severity_rank(:error), do: 0

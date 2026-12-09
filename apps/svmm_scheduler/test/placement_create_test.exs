@@ -90,6 +90,22 @@ defmodule SvmmScheduler.PlacementCreateTest do
     assert {:ok, %{agent_id: "a-session"}} = Placement.choose_host(@gib, [h], [])
   end
 
+  test "the Default cluster is never chosen automatically, only by naming the host" do
+    default = Svmm.Topology.default_cluster_id()
+
+    hosts = [
+      host("h1", 64, [conn("a1")], cluster: default),
+      host("h2", 8, [conn("a2")], cluster: "c1")
+    ]
+
+    assert {:ok, %{host_uuid: "h2"}} = Placement.choose_host(@gib, hosts, [])
+
+    assert {:error, :no_host_available} =
+             Placement.choose_host(@gib, hosts, [], cluster_id: default)
+
+    assert {:ok, %{host_uuid: "h1"}} = Placement.choose_host(@gib, hosts, [], host_uuid: "h1")
+  end
+
   test "restricts to a cluster" do
     hosts = [
       host("h1", 64, [conn("a1")], cluster: "c1"),

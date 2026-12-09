@@ -22,7 +22,71 @@ defmodule Svmm.Inventory do
   defdelegate delete_cluster(id), to: Topology
   defdelegate get_cluster(id), to: Topology
   defdelegate list_clusters(), to: Topology
-  defdelegate assign_host(host_uuid, cluster_id), to: Topology
+
+  @default_cluster Svmm.Topology.default_cluster_id()
+
+  @doc """
+  Assigns a host to a cluster, or to none with `nil`. A host may only join a cluster it is
+  compatible with (`Svmm.ClusterCompat.join/2`): `{:error, {:incompatible, findings}}` says
+  how it differs. Moving it out of every cluster, or into the Default cluster (which has no cluster features), is always allowed.
+  """
+  @spec assign_host(String.t(), String.t() | nil) ::
+          :ok
+          | {:error, :host_not_found | :cluster_not_found | {:incompatible, [map()]}}
+  def assign_host(host_uuid, nil), do: Topology.assign_host(host_uuid, nil)
+
+  # The Default cluster takes any host: it is where they wait, with no cluster features.
+  def assign_host(host_uuid, @default_cluster),
+    do: Topology.assign_host(host_uuid, @default_cluster)
+
+  def assign_host(host_uuid, cluster_id) do
+    with %{} = host <- get_host(host_uuid),
+         %{} <- get_cluster(cluster_id) || {:error, :cluster_not_found},
+         members = Enum.filter(list_hosts(), &(&1.cluster_id == cluster_id)),
+         :ok <- compatible(host, members) do
+      Topology.assign_host(host_uuid, cluster_id)
+    else
+      nil -> {:error, :host_not_found}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  Puts a host in a cluster like `assign_host/2` and, with `adopt: true` (the default), adopts
+  the VMs of the host that are safe to adopt (`Svmm.Adoption`). Answers
+  `{:ok, %{adopted: n, held: [%{uuid, agent_id, name, reasons}]}}`; `held` are VMs left external
+  for an operator to look at. `by` (option) is who did it.
+  """
+  @spec import_host(String.t(), String.t() | nil, keyword()) ::
+          {:ok, Svmm.Adoption.report()}
+          | {:error, :host_not_found | :cluster_not_found | {:incompatible, [map()]}}
+  def import_host(host_uuid, cluster_id, opts \\ []) do
+    with :ok <- assign_host(host_uuid, cluster_id) do
+      if Keyword.get(opts, :adopt, true),
+        do: {:ok, Svmm.Adoption.import_host(host_uuid, opts[:by])},
+        else: {:ok, %{adopted: 0, held: []}}
+    end
+  end
+
+  @doc """
+  Stops managing an adopted VM (it becomes external again). A VM SVMM created cannot be
+  un-adopted. `{:error, :not_found | :not_adopted}`.
+  """
+  @spec unadopt_vm(String.t(), String.t()) :: :ok | {:error, :not_found | :not_adopted}
+  def unadopt_vm(agent_id, uuid) do
+    case get_vm(agent_id, uuid) do
+      nil -> {:error, :not_found}
+      %{origin: :managed, origin_source: :adopted} -> Svmm.Workloads.unmark(uuid)
+      _ -> {:error, :not_adopted}
+    end
+  end
+
+  defp compatible(host, members) do
+    case Svmm.ClusterCompat.join(host, members) do
+      :ok -> :ok
+      {:error, findings} -> {:error, {:incompatible, findings}}
+    end
+  end
 
   @spec list_hosts(DateTime.t()) :: [host_view()]
   def list_hosts(now \\ DateTime.utc_now()) do

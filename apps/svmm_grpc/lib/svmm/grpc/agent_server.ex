@@ -170,6 +170,9 @@ defmodule Svmm.Grpc.AgentServer do
       type == Events.type_command_result() ->
         decode_result(ev)
 
+      type == Events.type_command_progress() ->
+        decode_progress(ev)
+
       true ->
         :unsupported
     end
@@ -181,6 +184,18 @@ defmodule Svmm.Grpc.AgentServer do
          id when is_binary(id) and id != "" <- Events.correlation_id(ev) do
       {:ok, :command_result,
        :command_result |> Payload.from_proto(msg) |> Map.put(:command_id, id)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :missing_correlation_id}
+    end
+  end
+
+  # Progress, like a result, only means something with the id of its command.
+  defp decode_progress(ev) do
+    with {:ok, msg} <- Events.parse_command_progress(ev),
+         id when is_binary(id) and id != "" <- Events.correlation_id(ev) do
+      {:ok, :command_progress,
+       :command_progress |> Payload.from_proto(msg) |> Map.put(:command_id, id)}
     else
       {:error, _} = error -> error
       _ -> {:error, :missing_correlation_id}

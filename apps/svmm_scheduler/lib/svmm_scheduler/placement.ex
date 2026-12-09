@@ -86,6 +86,8 @@ defmodule SvmmScheduler.Placement do
       is not checked, since the operator may overcommit on purpose.
     * `:cluster_id` - only consider the hosts of this cluster.
 
+  The hosts of the Default cluster are never chosen automatically: name the host.
+
   Without `:host_uuid` the scheduler considers the live hosts whose libvirt works and
   that can run x86_64 or aarch64 guests (the architectures the agent builds, always for the host's own), and keeps those
   with room: host memory minus the memory of **all** VMs defined on it, running or
@@ -125,6 +127,7 @@ defmodule SvmmScheduler.Placement do
 
     candidates =
       for host <- hosts,
+          host.cluster_id != default_cluster(),
           cluster_id == nil or host.cluster_id == cluster_id,
           conn = usable_connection(host),
           conn != nil,
@@ -146,6 +149,10 @@ defmodule SvmmScheduler.Placement do
         {:ok, %{host_uuid: best.host.uuid, agent_id: best.conn.agent_id}}
     end
   end
+
+  # The Default cluster is where hosts wait to be sorted: it does no cluster scheduling, so a VM
+  # goes there only when the operator names the host.
+  defp default_cluster, do: Svmm.Topology.default_cluster_id()
 
   # The connection the caller named, when it is usable; otherwise the best one.
   defp usable_connection(host, nil), do: usable_connection(host)

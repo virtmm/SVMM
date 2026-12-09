@@ -22,10 +22,27 @@ defmodule SvmmWeb.API.HostController do
     cluster_id = params["cluster_id"]
     conn = audit(conn, "host.assign", uuid, %{cluster_id: cluster_id})
 
+    adopt? = params["adopt"] not in [false, "false"]
+
     with :ok <- authorize(conn, :admin),
-         :ok <- Inventory.assign_host(uuid, cluster_id) |> map_error() do
-      json(conn, %{host: Serializer.host(Inventory.get_host(uuid))})
+         {:ok, report} <-
+           Inventory.import_host(uuid, cluster_id, adopt: adopt?, by: principal(conn).username)
+           |> map_error() do
+      json(conn, %{host: Serializer.host(Inventory.get_host(uuid)), adoption: adoption(report)})
     end
+  end
+
+  # What the move did to the host's VMs: how many were adopted, which were left and why.
+  defp adoption(%{adopted: n, held: held}) do
+    %{
+      adopted: n,
+      held:
+        for h <- held do
+          Map.merge(Map.take(h, [:uuid, :agent_id, :name, :reasons]), %{
+            reason_texts: Enum.map(h.reasons, &Svmm.Adoption.reason_text/1)
+          })
+        end
+    }
   end
 
   defp map_error({:error, :host_not_found}), do: {:error, :not_found}

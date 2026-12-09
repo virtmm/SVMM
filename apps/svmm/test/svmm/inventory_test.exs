@@ -225,6 +225,76 @@ defmodule Svmm.InventoryTest do
       assert VmStates.get(a, "v2") == :unknown
     end
 
+    test "a host only joins a cluster it is alike, and may always leave", %{system: a} = ctx do
+      b = "svma-sys-b-" <> ctx.host
+      host_b = "host-b-" <> ctx.host
+      {:ok, c} = Inventory.create_cluster("Alike")
+
+      for {agent, host, formats} <- [{a, ctx.host, ["qcow2", "raw"]}, {b, host_b, ["raw"]}] do
+        ingest(:registration, agent, %{
+          connection_type: :system,
+          user: "",
+          agent_version: "0.2.0",
+          host: %{
+            uuid: host,
+            hostname: "kvm-" <> host,
+            os: %{},
+            cpu_model: "EPYC",
+            cpu_count: 4,
+            capabilities: %{hypervisor_type: "QEMU", image_formats: formats}
+          }
+        })
+      end
+
+      assert :ok = Inventory.assign_host(ctx.host, c.id)
+
+      assert {:error, {:incompatible, [%{subject: "disk image formats", hosts: hosts}]}} =
+               Inventory.assign_host(host_b, c.id)
+
+      assert Enum.sort(hosts) == Enum.sort([ctx.host, host_b])
+      assert %{cluster_id: nil} = Inventory.get_host(host_b, @now) |> Map.take([:cluster_id])
+      assert :ok = Inventory.assign_host(host_b, nil)
+      assert {:error, :host_not_found} = Inventory.assign_host("nope", c.id)
+      assert {:error, :cluster_not_found} = Inventory.assign_host(ctx.host, "nope")
+
+      # The differences are findings of the cluster page once both are there anyway.
+      other = %{Inventory.get_host(host_b, @now) | cluster_id: c.id}
+
+      assert Enum.any?(
+               Svmm.ClusterCheck.check([Inventory.get_host(ctx.host, @now), other], []),
+               &(&1.kind == :host_incompatible)
+             )
+    end
+
+    test "the Default cluster takes any host and has no checks", %{system: a} = ctx do
+      b = "svma-sys-d-" <> ctx.host
+      host_b = "host-d-" <> ctx.host
+      Application.put_env(:svmm_topology, :default_cluster, true)
+      on_exit(fn -> Application.put_env(:svmm_topology, :default_cluster, false) end)
+      default = Svmm.Topology.ensure_default_cluster()
+      assert default == Svmm.Topology.default_cluster_id()
+
+      for {agent, host, formats} <- [{a, ctx.host, ["qcow2"]}, {b, host_b, ["raw"]}] do
+        ingest(:registration, agent, %{
+          connection_type: :system,
+          user: "",
+          agent_version: "0.2.0",
+          host: %{
+            uuid: host,
+            hostname: host,
+            os: %{},
+            cpu_model: "EPYC",
+            cpu_count: 4,
+            capabilities: %{hypervisor_type: "QEMU", image_formats: formats}
+          }
+        })
+
+        :ok = Inventory.assign_host(host, default)
+      end
+
+      assert Svmm.ClusterCheck.for_cluster(default) == []
+    end
+
     test "vm view carries host, cluster and connection type", %{host: h, session: u} do
       {:ok, c} = Inventory.create_cluster("Lab")
       register(u, h, :session)

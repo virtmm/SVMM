@@ -13,6 +13,7 @@ defmodule SvmmWeb.VmLive.Show do
   alias Svmm.Inventory
   alias SvmmWeb.{Format, XmlHighlight}
   import SvmmWeb.DeviceComponents
+  import SvmmWeb.CommandComponents
 
   # Button name => {command action, params, label}, in the order they are shown.
   @actions [
@@ -320,6 +321,15 @@ defmodule SvmmWeb.VmLive.Show do
       {:error, :already_managed} -> {:noreply, load(socket)}
       {:error, :no_cluster} -> {:noreply, put_flash(socket, :error, "The host is in no cluster.")}
       {:error, _} -> {:noreply, put_flash(socket, :error, "That VM is not available.")}
+    end
+  end
+
+  def handle_event("unadopt", _params, socket) do
+    %{agent_id: agent_id, uuid: uuid} = socket.assigns
+
+    case Inventory.unadopt_vm(agent_id, uuid) do
+      :ok -> {:noreply, socket |> put_flash(:info, "SVMM no longer manages this VM.") |> load()}
+      {:error, _} -> {:noreply, load(socket)}
     end
   end
 
@@ -855,6 +865,16 @@ defmodule SvmmWeb.VmLive.Show do
             >
               Adopt
             </button>
+            <button
+              :if={@vm.origin_source == :adopted and @operate? and not @removed?}
+              type="button"
+              id="unadopt-vm"
+              phx-click="unadopt"
+              data-confirm="Stop managing this VM? It becomes external again."
+              class="ml-2 rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+            >
+              Stop managing
+            </button>
             <span
               :if={@vm.origin == :external and @vm.cluster_id == nil}
               class="ml-2 text-xs text-base-content/60"
@@ -1160,6 +1180,11 @@ defmodule SvmmWeb.VmLive.Show do
               <span :if={failure_text(cmd)} class="ml-2 text-base-content/70">
                 {failure_text(cmd)}
               </span>
+              <.command_progress
+                :if={cmd.status == :pending}
+                id={"#{id}-progress"}
+                progress={cmd.progress}
+              />
             </div>
             <div class="flex items-center gap-3 text-xs text-base-content/60">
               <span>{Format.ago(cmd.sent_at, @now)}</span>

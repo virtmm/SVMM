@@ -29,6 +29,10 @@ defmodule Svmm.Agents.Ingress do
       memory_used_bytes (nil when unknown)}]}`, one per running VM; kept in `Svmm.Agents.VmUsage`
     * `:command_result` - `%{command_id, status: :ok | :error, error_code, message, data}`;
       completes the pending command in `Svmm.Agents.Commands`
+    * `:command_progress` - `%{command_id, step, message, percent (nil when unknown), bytes_done,
+      bytes_total, step_index, step_count}`; recorded on the pending command in
+      `Svmm.Agents.Commands`. Not broadcast on the `"agents"` topic: it can come several times a
+      second and pages that follow that topic would reload each time; the command's own topic carries it
   """
   require Logger
 
@@ -50,9 +54,12 @@ defmodule Svmm.Agents.Ingress do
     now = ev.received_at || DateTime.utc_now()
     Registry.touch_at(ev.agent_id, registry_metadata(ev), now)
     store(ev, now)
-    Phoenix.PubSub.broadcast(Svmm.PubSub, "agents", ev)
+    broadcast(ev)
     :ok
   end
+
+  defp broadcast(%Event{kind: :command_progress}), do: :ok
+  defp broadcast(ev), do: Phoenix.PubSub.broadcast(Svmm.PubSub, "agents", ev)
 
   # Large payloads (XML, hardware) belong in the topology, not in the in-memory registry.
   defp registry_metadata(%Event{kind: kind})
@@ -63,7 +70,8 @@ defmodule Svmm.Agents.Ingress do
               :host_resources,
               :vm_addresses,
               :pool_volumes,
-              :command_result
+              :command_result,
+              :command_progress
             ],
        do: %{}
 
@@ -117,6 +125,16 @@ defmodule Svmm.Agents.Ingress do
 
   defp store(%Event{kind: :pool_volumes, payload: payload} = ev, now),
     do: PoolVolumes.put(ev.agent_id, payload, now)
+
+  defp store(%Event{kind: :command_progress} = ev, _now) do
+    {id, progress} = Map.pop(ev.payload, :command_id)
+
+    case Commands.progress(id, ev.agent_id, progress) do
+      :ok -> :ok
+      # A late report for a command that is over, or one that is not ours: nothing to keep.
+      {:error, reason} -> Logger.debug("Ignoring progress for #{inspect(id)}: #{reason}")
+    end
+  end
 
   defp store(%Event{kind: :command_result} = ev, _now) do
     %{command_id: id} = ev.payload

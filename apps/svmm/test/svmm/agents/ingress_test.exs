@@ -78,6 +78,72 @@ defmodule Svmm.Agents.IngressTest do
     end
   end
 
+  describe "command progress" do
+    test "is recorded on the pending command and kept off the agents topic" do
+      PubSub.subscribe(Svmm.PubSub, Commands.topic())
+      PubSub.subscribe(Svmm.PubSub, "agents")
+
+      :ok =
+        Commands.track(
+          %Command{id: "ingress-prog", action: :change_volume, params: %{}},
+          "ingress-agent"
+        )
+
+      Ingress.handle(%Event{
+        kind: :command_progress,
+        agent_id: "ingress-agent",
+        payload: %{
+          command_id: "ingress-prog",
+          step: "copying",
+          message: "Copying a",
+          percent: 25,
+          bytes_done: 1,
+          bytes_total: 4,
+          step_index: 0,
+          step_count: 0
+        },
+        received_at: DateTime.utc_now()
+      })
+
+      assert %{status: :pending, progress: %{step: "copying", percent: 25}} =
+               Commands.get("ingress-prog")
+
+      assert_receive {:command_updated, %{id: "ingress-prog", progress: %{percent: 25}}}
+      # Several a second must not make every page that follows "agents" reload.
+      refute_receive %Event{kind: :command_progress}, 50
+    end
+
+    test "for an unknown command or another agent is ignored" do
+      :ok =
+        Commands.track(%Command{id: "ingress-prog2", action: :ping, params: %{}}, "ingress-agent")
+
+      for {agent, id} <- [
+            {"ingress-agent", "unknown"},
+            {"someone-else", "ingress-prog2"},
+            {"ingress-agent", nil}
+          ] do
+        assert :ok =
+                 Ingress.handle(%Event{
+                   kind: :command_progress,
+                   agent_id: agent,
+                   payload: %{
+                     command_id: id,
+                     step: "x",
+                     message: "",
+                     percent: nil,
+                     bytes_done: 0,
+                     bytes_total: 0,
+                     step_index: 0,
+                     step_count: 0
+                   },
+                   received_at: DateTime.utc_now()
+                 })
+      end
+
+      assert %{progress: nil} = Commands.get("ingress-prog2")
+    end
+  end
+
   describe "command results" do
     test "complete the pending command and are broadcast" do
       PubSub.subscribe(Svmm.PubSub, Commands.topic())

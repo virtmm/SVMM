@@ -20,6 +20,16 @@ defmodule SvmmWeb.API.FallbackController do
 
   def call(conn, {:error, :conflict}), do: error(conn, 409, "conflict", "Already exists.")
 
+  def call(conn, {:error, {:incompatible, findings}}) do
+    error(
+      conn,
+      409,
+      "incompatible_host",
+      "The host differs from the hosts of the cluster, so a VM could not run on all of them.",
+      %{differences: Enum.map(findings, &Map.take(&1, [:subject, :message, :hosts]))}
+    )
+  end
+
   def call(conn, {:error, :not_empty}),
     do: error(conn, 409, "not_empty", "Still has hosts: move them first.")
 

@@ -29,6 +29,7 @@ defmodule Svmm.Workloads do
       source: source,
       agent_id: opts[:agent_id],
       by: opts[:by],
+      via: opts[:via],
       at: DateTime.utc_now()
     }
 

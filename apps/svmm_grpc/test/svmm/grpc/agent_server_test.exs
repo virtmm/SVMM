@@ -263,6 +263,21 @@ defmodule Svmm.Grpc.AgentServerTest do
       {id, stream}
     end
 
+    # The progress goes through the stream asynchronously: wait for it to land on the command.
+    defp wait_for_progress(cmd_id, tries \\ 50) do
+      case Commands.get(cmd_id) do
+        %{progress: %{percent: 30}} ->
+          :ok
+
+        _ when tries > 0 ->
+          Process.sleep(20)
+          wait_for_progress(cmd_id, tries - 1)
+
+        other ->
+          flunk("no progress arrived: #{inspect(other)}")
+      end
+    end
+
     defp next_command(stream) do
       {:ok, replies} = GRPC.Stub.recv(stream)
       [{:ok, %CloudEvent{} = ev}] = replies |> Stream.take(1) |> Enum.to_list()
@@ -315,6 +330,42 @@ defmodule Svmm.Grpc.AgentServerTest do
       assert stop.id == stop_id
       assert {:ok, %{vm_uuid: "vm-1", force: true}} = Events.parse_stop_vm(stop)
       assert {:ok, _} = Events.parse_full_refresh(refresh)
+
+      GRPC.Stub.end_stream(stream)
+    end
+
+    test "progress is recorded on the command until its result arrives", %{channel: channel} do
+      alias Svmm.Agent.V1.CommandProgress
+
+      {id, stream} = connect_agent(channel)
+      {:ok, cmd_id} = Svmm.Agents.command(id, :start_vm, %{vm_uuid: "vm-1"})
+      _ = next_command(stream)
+
+      progress = %CommandProgress{
+        step: "copying",
+        message: "Copying a",
+        percent: 30,
+        bytes_done: 3,
+        bytes_total: 10
+      }
+
+      GRPC.Stub.send_request(
+        stream,
+        Events.new_command_progress("svmm-agent/#{id}", cmd_id, progress)
+      )
+
+      wait_for_progress(cmd_id)
+
+      assert %{status: :pending, progress: %{step: "copying", bytes_total: 10}} =
+               Commands.get(cmd_id)
+
+      GRPC.Stub.send_request(
+        stream,
+        Events.new_command_result("svmm-agent/#{id}", cmd_id, %CommandResult{status: :STATUS_OK})
+      )
+
+      assert_receive %Event{kind: :command_result}, 5_000
+      assert %{status: :ok} = Commands.get(cmd_id)
 
       GRPC.Stub.end_stream(stream)
     end

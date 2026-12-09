@@ -22,6 +22,7 @@ defmodule SvmmWeb.API.Serializer do
       cpu_generation: Map.get(h, :cpu_generation, ""),
       os: Map.get(h, :os, %{}),
       tuned_profile: get_in(h, [:capabilities, :tuned_profile]),
+      capabilities: Map.get(h, :capabilities, %{}),
       cpu_count: h.cpu_count,
       memory_bytes: Map.get(h, :memory_bytes),
       vm_count: h.vm_count,
@@ -104,6 +105,7 @@ defmodule SvmmWeb.API.Serializer do
       action: c.action,
       status: c.status,
       result: c.result,
+      progress: c.progress,
       sent_at: c.sent_at,
       completed_at: c.completed_at
     }

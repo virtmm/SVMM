@@ -125,6 +125,79 @@ defmodule SvmmWeb.HostPageLiveTest do
     assert has_element?(view, "#networks-#{ctx.agent}-default-detail")
   end
 
+  defp report_progress(id, agent, attrs) do
+    Svmm.Agents.Ingress.handle(%Svmm.Agents.Event{
+      kind: :command_progress,
+      agent_id: agent,
+      received_at: DateTime.utc_now(),
+      payload:
+        Map.merge(
+          %{command_id: id, step: "copying", message: "Copying a", step_index: 0, step_count: 0},
+          attrs
+        )
+    })
+  end
+
+  test "a running operation of the host is listed with its progress", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+    refute has_element?(view, "#running-commands")
+
+    :ok =
+      Svmm.Agents.Commands.track(
+        %Svmm.Agents.Command{id: "hp-copy", action: :change_volume, params: %{}},
+        ctx.agent
+      )
+
+    report_progress("hp-copy", ctx.agent, %{
+      percent: 25,
+      bytes_done: 1024,
+      bytes_total: 4096,
+      step_index: 2,
+      step_count: 5
+    })
+
+    assert has_element?(view, "#running-commands-hp-copy", "change volume")
+    assert has_element?(view, "#running-commands-hp-copy-progress-text", "Copying a (2 of 5)")
+
+    :ok = Svmm.Agents.Commands.complete("hp-copy", ctx.agent, %{status: :ok, data: %{}})
+    refute has_element?(view, "#running-commands")
+  end
+
+  test "an unlike host is refused by the cluster, and the page says why", %{conn: conn} = ctx do
+    other_agent = ctx.agent <> "-b"
+    other_host = ctx.host <> "-b"
+
+    for {agent, host, formats} <- [
+          {ctx.agent, ctx.host, ["qcow2"]},
+          {other_agent, other_host, ["raw"]}
+        ] do
+      send_event(agent, :registration, %{
+        connection_type: :system,
+        user: "",
+        agent_version: "0.2.0",
+        host: %{
+          uuid: host,
+          hostname: "kvm-" <> host,
+          os: %{},
+          cpu_model: "x",
+          cpu_count: 8,
+          capabilities: %{hypervisor_type: "QEMU", image_formats: formats}
+        }
+      })
+    end
+
+    {:ok, cluster} = Svmm.Inventory.create_cluster("alike-#{System.unique_integer([:positive])}")
+    :ok = Svmm.Inventory.assign_host(ctx.host, cluster.id)
+
+    {:ok, view, _} = live(conn, ~p"/hosts/#{other_host}")
+    html = view |> form("#assign-form", %{cluster_id: cluster.id}) |> render_change()
+
+    assert html =~ "not like the hosts of that cluster"
+    assert html =~ "disk image formats"
+    assert %{cluster_id: nil} = Svmm.Inventory.get_host(other_host)
+  end
+
   test "the host page lists the host's own interfaces and PCI devices", %{conn: conn} = ctx do
     setup_host(ctx, :running)
 

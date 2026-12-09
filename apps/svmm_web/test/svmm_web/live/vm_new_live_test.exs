@@ -97,6 +97,44 @@ defmodule SvmmWeb.VmNewLiveTest do
     assert html =~ "Create VM"
   end
 
+  defp report_progress(id, agent, attrs) do
+    Svmm.Agents.Ingress.handle(%Svmm.Agents.Event{
+      kind: :command_progress,
+      agent_id: agent,
+      received_at: DateTime.utc_now(),
+      payload:
+        Map.merge(
+          %{command_id: id, step: "copying", message: "Copying a", step_index: 0, step_count: 0},
+          attrs
+        )
+    })
+  end
+
+  test "the page shows how far the agent has got", %{conn: conn} = ctx do
+    {:ok, view, _} = live(conn, ~p"/vms/new")
+    view |> form("#create-vm-form", vm: options_form(ctx)) |> render_submit()
+    agent = ctx.agent
+    assert_receive {:sent, ^agent, %{id: id, action: :create_vm}}
+    refute has_element?(view, "#create-progress")
+
+    report_progress(id, agent, %{
+      percent: 40,
+      bytes_done: 4_294_967_296,
+      bytes_total: 10_737_418_240
+    })
+
+    assert render(view) =~ "create-progress"
+    assert has_element?(view, "#create-progress-text", "Copying a")
+    assert has_element?(view, "#create-progress-detail", "40%")
+    assert has_element?(view, "#create-progress-bar[value=\"40\"]")
+
+    report_progress(id, agent, %{percent: nil, bytes_done: 0, bytes_total: 0, message: "Defining"})
+
+    assert has_element?(view, "#create-progress-text", "Defining")
+    refute has_element?(view, "#create-progress-detail")
+    refute has_element?(view, "#create-progress-bar[value]")
+  end
+
   test "creating from options sends create_vm to the scheduler's host", %{conn: conn} = ctx do
     {:ok, view, _} = live(conn, ~p"/vms/new")
 

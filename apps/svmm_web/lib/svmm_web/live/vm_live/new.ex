@@ -14,6 +14,7 @@ defmodule SvmmWeb.VmLive.New do
   alias Svmm.Agents.{Commands, VmSpec}
   alias Svmm.Inventory
   alias SvmmWeb.VmLive.XmlTemplate
+  import SvmmWeb.CommandComponents, only: [command_progress: 1]
 
   @mib 1_048_576
   @gib 1_073_741_824
@@ -48,7 +49,14 @@ defmodule SvmmWeb.VmLive.New do
 
     {:ok,
      socket
-     |> assign(page_title: "Create VM", command: nil, created: nil, failure: nil, error: nil)
+     |> assign(
+       page_title: "Create VM",
+       command: nil,
+       created: nil,
+       failure: nil,
+       error: nil,
+       progress: nil
+     )
      |> assign(tries: 0, synced: %{options: nil, xml: ""})
      |> assign(form_locked?: false, confirm_unlock?: false)
      |> load_hosts()
@@ -115,6 +123,10 @@ defmodule SvmmWeb.VmLive.New do
 
     assign(socket, command: nil, failure: %{text: failure_text(record), existing: existing})
   end
+
+  # The agent reports how far a long creation has got (copying the template disk).
+  defp command_update(socket, %{status: :pending, progress: progress}),
+    do: assign(socket, :progress, progress)
 
   defp command_update(socket, _pending), do: socket
 
@@ -495,7 +507,7 @@ defmodule SvmmWeb.VmLive.New do
         id="create-pending"
         class="mb-4 animate-pulse rounded-lg border border-info/40 bg-info/10 px-4 py-2 text-sm"
       >
-        Creating the VM&hellip;
+        Creating the VM&hellip; <.command_progress id="create-progress" progress={@progress} />
       </p>
 
       <.form

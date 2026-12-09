@@ -90,6 +90,15 @@ defmodule SvmmWeb.ClusterLive.Show do
         subtitle="Do the hosts of this cluster agree on their networks and storage? A VM can only start or move where what it uses exists."
       />
 
+      <p
+        :if={@cluster.id == Svmm.Topology.default_cluster_id()}
+        id="default-cluster-note"
+        class="mb-4 rounded-lg border border-base-300 bg-base-200/60 px-4 py-2 text-sm"
+      >
+        This is where hosts wait until they are sorted into a cluster. It has no cluster features:
+        no checks, no automatic placement and no migration. Create a VM here by choosing its host.
+      </p>
+
       <div
         :if={@externals > 0}
         id="externals"

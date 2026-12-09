@@ -109,6 +109,20 @@ defmodule SvmmWeb.API.VmController do
     end
   end
 
+  @doc "Stops managing an adopted VM; one SVMM created cannot be un-adopted."
+  def unadopt(conn, %{"agent_id" => agent_id, "uuid" => uuid}) do
+    conn = audit(conn, "vm.unadopt", uuid)
+
+    with :ok <- authorize(conn, :manage),
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
+         :ok <- unadopt_result(Inventory.unadopt_vm(agent_id, uuid)) do
+      json(conn, %{vm: Serializer.vm(Inventory.get_vm(vm.agent_id, vm.uuid))})
+    end
+  end
+
+  defp unadopt_result({:error, :not_adopted}), do: {:error, :conflict}
+  defp unadopt_result(other), do: other
+
   defp adopt_result({:error, :no_cluster}),
     do: {:error, {:invalid, "The host is in no cluster: put it in one first."}}
 

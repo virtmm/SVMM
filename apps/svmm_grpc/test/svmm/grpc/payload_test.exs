@@ -231,6 +231,32 @@ defmodule Svmm.Grpc.PayloadTest do
              Payload.from_proto(:vm_sync_complete, %VmSyncComplete{vm_uuids: ["a"]})
   end
 
+  test "command progress keeps an unknown percent apart from 0" do
+    alias Svmm.Agent.V1.CommandProgress
+
+    assert %{
+             step: "copying",
+             message: "m",
+             percent: 0,
+             bytes_done: 1,
+             bytes_total: 2,
+             step_index: 1,
+             step_count: 3
+           } =
+             Payload.from_proto(:command_progress, %CommandProgress{
+               step: "copying",
+               message: "m",
+               percent: 0,
+               bytes_done: 1,
+               bytes_total: 2,
+               step_index: 1,
+               step_count: 3
+             })
+
+    assert %{percent: nil} =
+             Payload.from_proto(:command_progress, %CommandProgress{step: "waiting"})
+  end
+
   test "command result maps status and error codes" do
     alias Svmm.Agent.V1.CommandResult
 
@@ -247,7 +273,13 @@ defmodule Svmm.Grpc.PayloadTest do
           ERROR_CODE_UNSUPPORTED: :unsupported,
           ERROR_CODE_TIMEOUT: :timeout,
           ERROR_CODE_INTERNAL: :internal,
-          ERROR_CODE_INVALID_STATE: :invalid_state
+          ERROR_CODE_INVALID_STATE: :invalid_state,
+          ERROR_CODE_ALREADY_EXISTS: :already_exists,
+          ERROR_CODE_IN_USE: :in_use,
+          ERROR_CODE_BUSY: :busy,
+          ERROR_CODE_NO_SPACE: :no_space,
+          ERROR_CODE_PERMISSION_DENIED: :permission_denied,
+          ERROR_CODE_CANCELLED: :cancelled
         ] do
       assert %{status: :error, error_code: ^atom, message: "m"} =
                Payload.from_proto(:command_result, %CommandResult{

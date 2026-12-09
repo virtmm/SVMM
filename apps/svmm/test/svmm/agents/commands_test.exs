@@ -81,6 +81,82 @@ defmodule Svmm.Agents.CommandsTest do
     assert {:error, :not_pending} = Commands.complete("c1", "agent-1", ok_result(), s)
   end
 
+  test "progress is kept on the pending command and broadcast", %{server: s} do
+    :ok = Commands.track(cmd("c1", :change_volume), "agent-1", s)
+    assert %{progress: nil} = Commands.get("c1", s)
+
+    progress = %{
+      step: "copying",
+      message: "Copying a",
+      percent: 40,
+      bytes_done: 4,
+      bytes_total: 10,
+      step_index: 0,
+      step_count: 0
+    }
+
+    assert :ok = Commands.progress("c1", "agent-1", progress, s)
+
+    assert %{status: :pending, progress: %{step: "copying", percent: 40, at: %DateTime{}}} =
+             Commands.get("c1", s)
+
+    assert_receive {:command_updated, %{id: "c1", progress: %{percent: 40}}}
+
+    # The newest report replaces the older one; an unknown percent stays nil.
+    assert :ok = Commands.progress("c1", "agent-1", %{progress | percent: nil}, s)
+    assert %{progress: %{percent: nil, bytes_done: 4}} = Commands.get("c1", s)
+  end
+
+  test "progress is refused for unknown commands, other agents and finished commands", %{
+    server: s
+  } do
+    :ok = Commands.track(cmd("c1"), "agent-1", s)
+
+    p = %{
+      step: "x",
+      message: "",
+      percent: nil,
+      bytes_done: 0,
+      bytes_total: 0,
+      step_index: 0,
+      step_count: 0
+    }
+
+    assert {:error, :unknown_command} = Commands.progress("nope", "agent-1", p, s)
+    assert {:error, :wrong_agent} = Commands.progress("c1", "agent-2", p, s)
+
+    :ok = Commands.complete("c1", "agent-1", ok_result(), s)
+    assert {:error, :not_pending} = Commands.progress("c1", "agent-1", p, s)
+    assert %{progress: nil} = Commands.get("c1", s)
+  end
+
+  test "a command that keeps reporting progress does not time out", %{server: s} do
+    :ok = Commands.track(cmd("c1", :change_volume), "agent-1", s)
+    %{sent_at: sent} = Commands.get("c1", s)
+
+    p = %{
+      step: "copying",
+      message: "",
+      percent: 10,
+      bytes_done: 1,
+      bytes_total: 10,
+      step_index: 0,
+      step_count: 0
+    }
+
+    # 50 s after sending, news arrives: the 60 s now count from there.
+    :ok = Commands.progress("c1", "agent-1", p, s)
+    %{progress: %{at: at}} = Commands.get("c1", s)
+    assert DateTime.diff(at, sent, :second) < 5
+
+    :ok = Commands.sweep(s, DateTime.add(at, 59, :second))
+    assert %{status: :pending} = Commands.get("c1", s)
+
+    # Silence for the whole time to live is a timeout, as ever.
+    :ok = Commands.sweep(s, DateTime.add(at, 60, :second))
+    assert %{status: :timeout} = Commands.get("c1", s)
+  end
+
   test "finished commands are purged after the retention period", %{server: s} do
     :ok = Commands.track(cmd("c1"), "agent-1", s)
     :ok = Commands.complete("c1", "agent-1", ok_result(), s)

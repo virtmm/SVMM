@@ -278,6 +278,60 @@ defmodule SvmmWeb.APITest do
              )
     end
 
+    test "a command shows its progress while running and its error code at the end",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      agent = ctx.vm_a.agent
+      path = "/api/v1/vms/#{agent}/#{ctx.vm_a.uuid}/actions/force_stop"
+      id = json_response(call(conn, :post, path, secret), 202)["command"]["id"]
+      url = "/api/v1/commands/#{id}"
+
+      assert json_response(call(conn, :get, url, secret), 200)["command"]["progress"] == nil
+
+      Svmm.Agents.Ingress.handle(%Svmm.Agents.Event{
+        kind: :command_progress,
+        agent_id: agent,
+        received_at: DateTime.utc_now(),
+        payload: %{
+          command_id: id,
+          step: "copying",
+          message: "Copying a",
+          percent: 40,
+          bytes_done: 4,
+          bytes_total: 10,
+          step_index: 1,
+          step_count: 3
+        }
+      })
+
+      assert %{"status" => "pending", "progress" => progress} =
+               json_response(call(conn, :get, url, secret), 200)["command"]
+
+      assert %{"step" => "copying", "percent" => 40, "bytes_total" => 10, "step_count" => 3} =
+               progress
+
+      :ok =
+        Svmm.Agents.Commands.complete(id, agent, %{
+          status: :error,
+          error_code: :already_exists,
+          message: "exists",
+          data: %{}
+        })
+
+      assert %{"status" => "error", "result" => %{"error_code" => "already_exists"}} =
+               json_response(call(conn, :get, url, secret), 200)["command"]
+    end
+
+    test "the server's state is for admins, and a host carries its capabilities",
+         %{conn: conn, users: u} do
+      assert call(conn, :get, "/api/v1/server", token(u, "power_user")).status == 403
+
+      body = json_response(call(conn, :get, "/api/v1/server", token(u, "admin")), 200)
+      assert %{"nodes" => [%{"self?" => true} | _], "version" => _} = body["server"]
+      assert %{"vms" => _, "hosts" => _} = body["counts"]
+      assert is_map(body["topology"])
+    end
+
     test "a power user cannot reach another cluster, nor what only admins do",
          %{conn: conn, users: u} = ctx do
       secret = token(u, "power_user")
@@ -801,6 +855,98 @@ defmodule SvmmWeb.APITest do
       assert call(conn, :put, "/api/v1/hosts/#{vm.host}/cluster", secret, %{"cluster_id" => nil}).status ==
                200
 
+      assert call(conn, :delete, "/api/v1/clusters/#{id}", secret).status == 204
+    end
+
+    test "moving a host into a cluster adopts its safe VMs, and an adopted VM can be released",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+      %{agent: agent, host: host, uuid: uuid} = ctx.vm_a
+
+      send_event(agent, :host_resources, %{networks: [], pools: []})
+
+      id =
+        json_response(
+          call(conn, :post, "/api/v1/clusters", secret, %{
+            "name" => "adopt-#{System.unique_integer([:positive])}"
+          }),
+          201
+        )["cluster"]["id"]
+
+      body =
+        json_response(
+          call(conn, :put, "/api/v1/hosts/#{host}/cluster", secret, %{"cluster_id" => id}),
+          200
+        )
+
+      assert %{"adopted" => n, "held" => held} = body["adoption"]
+      assert n + length(held) >= 1
+
+      vm_path = "/api/v1/vms/#{agent}/#{uuid}"
+
+      if n > 0 do
+        assert json_response(call(conn, :get, vm_path, secret), 200)["vm"]["origin"] == "managed"
+        assert call(conn, :delete, vm_path <> "/adopt", secret).status == 200
+        assert call(conn, :delete, vm_path <> "/adopt", secret).status == 409
+      else
+        assert [%{"reasons" => [_ | _], "reason_texts" => [_ | _]} | _] = held
+      end
+
+      assert call(conn, :put, "/api/v1/hosts/#{host}/cluster", secret, %{"cluster_id" => nil}).status ==
+               200
+
+      assert %{"adoption" => %{"adopted" => 0}} =
+               json_response(
+                 call(conn, :put, "/api/v1/hosts/#{host}/cluster", secret, %{
+                   "cluster_id" => id,
+                   "adopt" => false
+                 }),
+                 200
+               )
+    end
+
+    test "a host that differs from the cluster is refused with what differs",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "admin")
+
+      for {vm, formats} <- [{ctx.vm_a, ["qcow2", "raw"]}, {ctx.vm_b, ["raw"]}] do
+        send_event(vm.agent, :registration, %{
+          connection_type: :system,
+          user: "",
+          agent_version: "0.2.0",
+          host: %{
+            uuid: vm.host,
+            hostname: "kvm",
+            os: %{},
+            cpu_model: "x",
+            cpu_count: 1,
+            capabilities: %{hypervisor_type: "QEMU", image_formats: formats}
+          }
+        })
+      end
+
+      id =
+        json_response(
+          call(conn, :post, "/api/v1/clusters", secret, %{
+            "name" => "alike-#{System.unique_integer([:positive])}"
+          }),
+          201
+        )["cluster"]["id"]
+
+      put = fn vm, cluster ->
+        call(conn, :put, "/api/v1/hosts/#{vm.host}/cluster", secret, %{"cluster_id" => cluster})
+      end
+
+      assert put.(ctx.vm_a, id).status == 200
+      resp = put.(ctx.vm_b, id)
+
+      assert %{"error" => %{"code" => "incompatible_host", "differences" => [diff]}} =
+               json_response(resp, 409)
+
+      assert %{"subject" => "disk image formats", "message" => msg} = diff
+      assert msg =~ "raw"
+
+      assert put.(ctx.vm_a, nil).status == 200
       assert call(conn, :delete, "/api/v1/clusters/#{id}", secret).status == 204
     end
 

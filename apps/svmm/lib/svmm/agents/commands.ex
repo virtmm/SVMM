@@ -13,7 +13,12 @@ defmodule Svmm.Agents.Commands do
   Configuration (`config :svmm`): `command_ttl_s` (default 60),
   `command_retention_s` (default 600) and `command_sweep_ms` (default 5000).
 
-  A record is `%{id, agent_id, action, params, status, result, sent_at, completed_at}`.
+  A record is `%{id, agent_id, action, params, status, result, progress, sent_at, completed_at}`.
+
+  `progress` is nil, or what the agent last said about a long command (`%{step, message, percent,
+  bytes_done, bytes_total, step_index, step_count, at}`; `percent` is nil when it cannot tell).
+  A command that reports progress is not timed out while it does: the time to live counts from
+  the last news of it, not from the sending.
   """
   use GenServer
 
@@ -30,6 +35,7 @@ defmodule Svmm.Agents.Commands do
           params: map(),
           status: status(),
           result: map() | nil,
+          progress: map() | nil,
           sent_at: DateTime.t(),
           completed_at: DateTime.t() | nil
         }
@@ -67,6 +73,17 @@ defmodule Svmm.Agents.Commands do
     GenServer.call(server, {:complete, id, agent_id, result, DateTime.utc_now()})
   end
 
+  @doc """
+  Records how far a pending command has got. Only the agent it was sent to may report on it,
+  and only while it is pending. `progress` is `%{step, message, percent, bytes_done, bytes_total,
+  step_index, step_count}`.
+  """
+  @spec progress(String.t(), String.t(), map(), GenServer.server()) ::
+          :ok | {:error, :unknown_command | :wrong_agent | :not_pending}
+  def progress(id, agent_id, progress, server \\ @name) do
+    GenServer.call(server, {:progress, id, agent_id, progress, DateTime.utc_now()})
+  end
+
   @spec get(String.t(), GenServer.server()) :: command_record() | nil
   def get(id, server \\ @name), do: GenServer.call(server, {:get, id})
 
@@ -97,6 +114,7 @@ defmodule Svmm.Agents.Commands do
       params: Map.delete(cmd.params, :session_key),
       status: :pending,
       result: nil,
+      progress: nil,
       sent_at: now,
       completed_at: nil
     }
@@ -126,6 +144,22 @@ defmodule Svmm.Agents.Commands do
     end
   end
 
+  def handle_call({:progress, id, agent_id, progress, now}, _from, state) do
+    case Map.get(state.commands, id) do
+      nil ->
+        {:reply, {:error, :unknown_command}, state}
+
+      %{agent_id: other} when other != agent_id ->
+        {:reply, {:error, :wrong_agent}, state}
+
+      %{status: status} when status != :pending ->
+        {:reply, {:error, :not_pending}, state}
+
+      record ->
+        {:reply, :ok, put(state, %{record | progress: Map.put(progress, :at, now)})}
+    end
+  end
+
   def handle_call({:get, id}, _from, state), do: {:reply, Map.get(state.commands, id), state}
 
   def handle_call({:list, agent_id}, _from, state) do
@@ -149,7 +183,7 @@ defmodule Svmm.Agents.Commands do
 
     Enum.reduce(state.commands, state, fn {id, record}, acc ->
       cond do
-        record.status == :pending and DateTime.diff(now, record.sent_at, :second) >= ttl ->
+        record.status == :pending and DateTime.diff(now, last_news(record), :second) >= ttl ->
           put(acc, %{record | status: :timeout, completed_at: now})
 
         record.status != :pending and
@@ -161,6 +195,10 @@ defmodule Svmm.Agents.Commands do
       end
     end)
   end
+
+  # The time of the last sign of life of a command: its sending, or its latest progress.
+  defp last_news(%{progress: %{at: at}}), do: at
+  defp last_news(record), do: record.sent_at
 
   defp put(state, record) do
     Phoenix.PubSub.broadcast(Svmm.PubSub, @topic, {:command_updated, record})

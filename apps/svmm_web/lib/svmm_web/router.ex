@@ -101,6 +101,7 @@ defmodule SvmmWeb.Router do
     post "/vms", VmController, :create
     get "/vms/:agent_id/:uuid", VmController, :show
     post "/vms/:agent_id/:uuid/adopt", VmController, :adopt
+    delete "/vms/:agent_id/:uuid/adopt", VmController, :unadopt
     delete "/vms/:agent_id/:uuid", VmController, :delete
     put "/vms/:agent_id/:uuid/xml", VmController, :update_xml
     post "/vms/:agent_id/:uuid/actions/:action", VmController, :power
@@ -132,6 +133,7 @@ defmodule SvmmWeb.Router do
     patch "/users/:username", UserController, :update
     delete "/users/:username", UserController, :delete
 
+    get "/server", ServerController, :show
     get "/audit", AuditController, :index
   end
 

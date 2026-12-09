@@ -17,8 +17,8 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
 - [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
 - [~] Re-emit state after changes made outside SVMM: libvirt lifecycle, device and metadata events trigger a comparison that sends changed and removed VMs (state, XML), seen in under a second; a comparison every minute is the safety net, and a connection without events polls every 5 s. Tried on a real libvirt host, including a libvirtd restart. Config-only edits that libvirt does not announce (`virsh setvcpus --config`) wait for the minute; volumes, autostart and snapshots are not covered *(spec: `architecture.md` §4)*
-- [ ] Error codes on command results: not found, unsupported, invalid params, invalid state and timeout exist; still missing denied and already exists *(spec: `grpc-api.md` §1)*
-- [ ] Progress results for long operations (create, clone, migrate, download, delete with storage)
+- [x] Error codes on command results: added already exists, in use, busy, no space, permission denied and cancelled (proto 8-13); the agent classifies libvirt errors in one place (`hypervisor.Classifier`) *(spec: `grpc-api.md` §1)*
+- [~] Progress for long operations: `CommandProgress` event, shown on the VM, create and host pages and in `GET /commands`; sent today by volume clone/copy and VM creation; migrate and download will use it when they exist (§21.24)
 - [ ] Console byte streams (VNC, serial) restricted to the VM's own endpoint *(spec: `vm.md` §9.1, §9.2)*
 
 ## 2. VM Lifecycle & Control Plane
@@ -60,6 +60,10 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 - [x] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
 - [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
+- [x] Homogeneous clusters: `Svmm.ClusterCompat` compares architecture, hypervisor, CPU vendor, machine type, UEFI/TPM/graphics, disk buses, image formats, tools (errors) and CPU model, versions (warnings); a host that would make a cluster inhomogeneous is refused (UI and REST 409) (§21.25)
+- [x] Importing a host into a cluster adopts its safe VMs; doubtful ones are held with reasons (passthrough, local storage, missing network, duplicate identity, unsettled, host not reported); release with *Stop managing* (§21.26)
+- [ ] Retry the held VMs when the host reports, and warn when another tool manages a VM (not detectable today)
+- [ ] Cluster baseline CPU model (`virConnectBaselineCPU`) so hosts of different CPU generations can share VMs and migrate; the scheduler skips hosts with an error finding (the Default cluster is already excluded from automatic placement)
 - [x] **Cluster network check** (cluster page `/clusters/:id`, REST `GET /clusters/:id/checks`; `Svmm.ClusterCheck`; mocks only): compare the virtual networks and bridges of the hosts of a cluster (same names, mode, subnet, bridge; host bridge up with its uplink; MTU) and say which hosts a VM could not start or migrate to because its network is missing there. The host interface data is reported now, this is the check on top *(goal 3 of the wiki)*
 - [x] NIC source picker: the add/edit form suggests the host's virtual networks and bridges (`Svmm.NicSources`), and the UI and REST refuse a network or bridge the host reported it does not have (nothing is refused for a host that has not reported)
 - [ ] Show the DHCP leases of a virtual network, and edit a network (DHCP range, domain, autostart, forward mode) *(spec: `network.md` §1)*
@@ -169,7 +173,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 8. APIs & Integrations
 
-- [ ] Everything available through API for integration
+- [x] Everything the web UI does is available in the REST API, except consoles (`GET /server` added; audit of 2026-12-09). Missing for integrations: webhooks or an event stream, pagination, API versioning policy, own-password change
 - [ ] CLI client (`svmm-cli`)
 - [ ] MCP server for LLM tool integration
 
