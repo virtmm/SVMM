@@ -92,6 +92,111 @@ defmodule Svmm.InventoryTest do
     end
   end
 
+  describe "goodbye" do
+    test "an announced absence shows on the connection and the host until it is over",
+         %{host: h, system: a} do
+      register(a, h)
+
+      ingest(:goodbye, a, %{reason: :reboot, message: "SIGTERM", expected_seconds: 120})
+      _ = :sys.get_state(Svmm.Agents.Registry)
+
+      assert %{goodbye: %{reason: :reboot, message: "SIGTERM", expected_seconds: 120}} =
+               Inventory.get_host(h, @now)
+
+      assert [%{goodbye: %{reason: :reboot}}] = Inventory.get_host(h, @now).connections
+
+      # Past the expected absence and the grace period it is only offline.
+      later = DateTime.add(@now, 120 + 301)
+      assert %{goodbye: nil} = Inventory.get_host(h, later)
+
+      # The next heartbeat says the agent is back.
+      ingest(:heartbeat, a, %{agent_version: "0.2.0"})
+      _ = :sys.get_state(Svmm.Agents.Registry)
+      assert %{goodbye: nil} = Inventory.get_host(h, @now)
+    end
+
+    test "without an expected duration it stays until the agent is back, a registration clears it",
+         %{host: h, system: a} do
+      register(a, h)
+      ingest(:goodbye, a, %{reason: :poweroff, message: "", expected_seconds: 0})
+      _ = :sys.get_state(Svmm.Agents.Registry)
+      assert %{goodbye: %{reason: :poweroff}} = Inventory.get_host(h, DateTime.add(@now, 86_400))
+
+      register(a, h)
+      _ = :sys.get_state(Svmm.Agents.Registry)
+      assert %{goodbye: nil} = Inventory.get_host(h, @now)
+    end
+  end
+
+  describe "what the agent says about a VM" do
+    test "autostart, persistence, the saved definition and the ceilings are kept", %{
+      system: a,
+      host: h
+    } do
+      register(a, h)
+
+      vm(a, "v1", %{
+        autostart: true,
+        persistent: false,
+        inactive_xml: "<domain>saved</domain>",
+        max_memory_bytes: 4096,
+        current_memory_bytes: 2048,
+        online_vcpus: 1,
+        max_vcpus: 4,
+        snapshot_count: 2
+      })
+
+      assert %{
+               autostart: true,
+               persistent: false,
+               inactive_xml: "<domain>saved</domain>",
+               max_memory_bytes: 4096,
+               current_memory_bytes: 2048,
+               online_vcpus: 1,
+               max_vcpus: 4,
+               snapshot_count: 2
+             } = Inventory.get_vm(a, "v1", @now)
+
+      # An agent that does not say leaves the flags unknown, not false.
+      vm(a, "v2")
+
+      assert %{autostart: nil, persistent: nil, inactive_xml: ""} =
+               Inventory.get_vm(a, "v2", @now)
+    end
+
+    test "host resources keep the topology, assignable devices and network detail", %{
+      system: a,
+      host: h
+    } do
+      register(a, h)
+
+      ingest(:host_resources, a, %{
+        networks: [%{name: "default", dhcp_start: "10.0.0.2", leases: []}],
+        pools: [],
+        devices: [
+          %{address: "0000:01:00.0", assignable: false, assignable_reason: "iommu disabled"}
+        ],
+        topology: %{
+          sockets: 1,
+          cores_per_socket: 4,
+          threads_per_core: 2,
+          numa_cells: [],
+          hugepages: []
+        }
+      })
+
+      assert %{
+               networks: [%{dhcp_start: "10.0.0.2"}],
+               devices: [%{assignable: false}],
+               topology: %{cores_per_socket: 4}
+             } = Svmm.Agents.HostResources.get(a)
+
+      # An older agent sends none of it.
+      ingest(:host_resources, a, %{networks: [], pools: []})
+      assert %{topology: nil, devices: []} = Svmm.Agents.HostResources.get(a)
+    end
+  end
+
   describe "hosts and liveness (runtime layer)" do
     test "a registered host is alive until the threshold", %{host: h, system: a} do
       register(a, h)
@@ -293,6 +398,18 @@ defmodule Svmm.InventoryTest do
       end
 
       assert Svmm.ClusterCheck.for_cluster(default) == []
+    end
+
+    test "xml is the saved definition, live_xml the running one", %{system: a} = ctx do
+      register(a, ctx.host)
+      vm(a, "sx1", %{xml: "<domain>live</domain>", inactive_xml: "<domain>saved</domain>"})
+      vm(a, "sx2", %{xml: "<domain>same</domain>"})
+
+      assert %{xml: "<domain>saved</domain>", live_xml: "<domain>live</domain>"} =
+               Inventory.get_vm(a, "sx1", @now)
+
+      assert %{xml: "<domain>same</domain>", live_xml: "<domain>same</domain>"} =
+               Inventory.get_vm(a, "sx2", @now)
     end
 
     test "vm view carries host, cluster and connection type", %{host: h, session: u} do

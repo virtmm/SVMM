@@ -15,7 +15,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Report domain and hypervisor capabilities used as feature gates (`DomainCapabilities` in the registration, `Svmm.Capabilities` gates; used by the host page and the create form) *(spec: `vm.md` §3)*
   - [ ] Capabilities for every guest architecture and machine type, not only the host's own
 - [ ] Device attach/detach/update helper that picks libvirt flags from VM state, persistence and "keep after reboot" *(spec: `vm.md` §4)*
-- [ ] Live and inactive XML per VM, so pending changes can be computed *(spec: `vm.md` §1, §6.8)*
+- [x] Live and inactive XML per VM (`Vm.inactive_xml`, sent only when the saved definition differs), so pending changes are computed (`Svmm.VmSettings.pending/2`; VM page and REST `pending_changes`) *(spec: `vm.md` §1, §6.8)*
 - [~] Re-emit state after changes made outside SVMM: libvirt lifecycle, device and metadata events trigger a comparison that sends changed and removed VMs (state, XML), seen in under a second; a comparison every minute is the safety net, and a connection without events polls every 5 s. Tried on a real libvirt host, including a libvirtd restart. Config-only edits that libvirt does not announce (`virsh setvcpus --config`) wait for the minute; volumes, autostart and snapshots are not covered *(spec: `architecture.md` §4)*
 - [x] Error codes on command results: added already exists, in use, busy, no space, permission denied and cancelled (proto 8-13); the agent classifies libvirt errors in one place (`hypervisor.Classifier`) *(spec: `grpc-api.md` §1)*
 - [~] Progress for long operations: `CommandProgress` event, shown on the VM, create and host pages and in `GET /commands`; sent today by volume clone/copy and VM creation; migrate and download will use it when they exist (§21.24)
@@ -33,9 +33,9 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Delete: snapshots are removed as metadata only (their disk files stay); transient VMs vanish after stop *(spec: `vm.md` §5.4)*
 - [ ] Clone a VM (agent copies disks, new UUID/MAC/NVRAM) *(spec: `vm.md` §5.5)*
 - [ ] Migrate a VM (live, persistent or temporary, shared or copied storage) *(spec: `vm.md` §5.6)*
-- [ ] VM settings: memory, vCPU and topology, CPU mode/model, firmware, TPM, watchdog, vsock, boot order *(spec: `vm.md` §6)*
+- [~] VM settings: shown read-only (memory, vCPU and topology, CPU, machine, firmware, boot order, TPM, watchdog, vsock, balloon, huge pages, IO threads, pinning, NUMA, clock, events) from the XML (`Svmm.VmSettings`, VM page and REST `settings`); editing them is not done *(spec: `vm.md` §6)*
 - [ ] "Changes pending" indicator with shutdown-and-restart action *(spec: `vm.md` §6.8)*
-- [ ] Snapshots: list, create (internal/external), revert, delete *(spec: `vm.md` §8)*
+- [~] Snapshots: listed (`vm_snapshots` event, VM page and REST `snapshots`); create, revert and delete are commands not done yet *(spec: `vm.md` §8)*
 - [x] Create VM button on the host page (host preselected)
 - [x] Create VM from options (x86_64 and aarch64 hosts): ISO path on the host, PXE, existing disk image or none; new qcow2/raw disk made through the libvirt storage API; scheduler picks the host; UI at `/vms/new` with Options and XML tabs. not tried against a real libvirt yet *(spec: `vm.md` §10)*
 - [ ] Create VM from a URL (download), cloud image, disk size and format choices beyond qcow2/raw
@@ -59,14 +59,14 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 ## 4. Networking & Storage Management
 
 - [x] Virtual networks: list, create, activate, deactivate, delete, autostart *(spec: `network.md` §1)*
-- [ ] Static DHCP host entries *(spec: `network.md` §1.7)*
+- [~] Static DHCP host entries: shown (network detail); adding and removing them is not done *(spec: `network.md` §1.7)*
 - [x] Homogeneous clusters: `Svmm.ClusterCompat` compares architecture, hypervisor, CPU vendor, machine type, UEFI/TPM/graphics, disk buses, image formats, tools (errors) and CPU model, versions (warnings); a host that would make a cluster inhomogeneous is refused (UI and REST 409) (§21.25)
 - [x] Importing a host into a cluster adopts its safe VMs; doubtful ones are held with reasons (passthrough, local storage, missing network, duplicate identity, unsettled, host not reported); release with *Stop managing* (§21.26)
 - [ ] Retry the held VMs when the host reports, and warn when another tool manages a VM (not detectable today)
 - [ ] Cluster baseline CPU model (`virConnectBaselineCPU`) so hosts of different CPU generations can share VMs and migrate; the scheduler skips hosts with an error finding (the Default cluster is already excluded from automatic placement)
 - [x] **Cluster network check** (cluster page `/clusters/:id`, REST `GET /clusters/:id/checks`; `Svmm.ClusterCheck`; mocks only): compare the virtual networks and bridges of the hosts of a cluster (same names, mode, subnet, bridge; host bridge up with its uplink; MTU) and say which hosts a VM could not start or migrate to because its network is missing there. The host interface data is reported now, this is the check on top *(goal 3 of the wiki)*
 - [x] NIC source picker: the add/edit form suggests the host's virtual networks and bridges (`Svmm.NicSources`), and the UI and REST refuse a network or bridge the host reported it does not have (nothing is refused for a host that has not reported)
-- [ ] Show the DHCP leases of a virtual network, and edit a network (DHCP range, domain, autostart, forward mode) *(spec: `network.md` §1)*
+- [~] DHCP leases, range, domain, IPv6 and static hosts of a virtual network are shown (network detail, REST); editing a network is not done (DHCP range, domain, autostart, forward mode) *(spec: `network.md` §1)*
 - [ ] NIC options: MTU, VLAN tag, bandwidth limit, multiqueue, macvtap (`direct`) and Open vSwitch sources *(spec: `network.md` §3)*
 - [ ] IPv6 and routed/isolated networks in the create form; NAT port forwarding
 - [~] Use the discovered IPs: the VM search finds a VM by IP or MAC (UI `q` and REST `GET /vms?q=`), and the cluster checks warn about a duplicate MAC or IP; showing the IPs in the VM list and on the host page is not done
@@ -124,16 +124,17 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Refactor `Placement` into filters and scoring; reserve memory for in-flight creates
 - [ ] Workloads (desired state) in topology and a reconciler: replicas, `spread` required/preferred/none
 - [ ] Placement mode per workload: pinned (libvirt autostart, toggle) or cluster-managed (agent waits for the scheduler after reconnect)
-- [ ] `goodbye` event (reboot, poweroff, maintenance, agent_restart); `autostart` reported per VM; `set_autostart` and `undefine_vm` actions
+- [x] `goodbye` event (reboot, poweroff, maintenance, agent_restart) shown as the host badge; `autostart` and `persistent` reported per VM
+- [ ] `set_autostart` and `undefine_vm` actions
 - [~] Cluster management modes (unmanaged, reactive, full) and VM origin: **step 1 done** (origin label, Adopt, built-in Default cluster for new hosts); the workload store with `cluster-persistent` and the reactive reconciler, then full mode with quarantine, preview and a circuit breaker, are not (design: architecture §23.9)
 - [ ] Cluster-managed restart: start on the same host when it returns, relocate after `restart_grace` if tagged, stop stale copies by generation
 - [ ] Host cordon and drain
 - [ ] `migrate_vm` action and host compatibility checks (CPU model, networks, pools, storage)
 - [~] Fencing: per-host BMC settings (Redfish through Req, IPMI through `ipmitool` when installed), power state, on, hard off, hard reset and cycle, admin only, audited, password stored encrypted (host page and REST `/hosts/:uuid/fencing`; mocks only). Using it automatically for failover is not done
-- [ ] Host topology report: NUMA nodes, CPUs and memory per node, huge pages free
+- [x] Host topology report: sockets, cores, threads, NUMA cells with CPUs, memory, free memory, distances and huge pages (host page and REST `topology`)
 - [x] Host PCI devices with IOMMU group, driver and NUMA node, and the host's own network interfaces (physical, bridge, bond, VLAN) in `host_resources`; shown on the host page
 - [x] VM IP discovery from the guest agent, DHCP leases and the ARP table (`vm_addresses`), shown on the VM page and in the REST API
-- [ ] Mark a PCI device not assignable when the host uses it (display GPU, busy IOMMU group)
+- [x] A PCI device the host uses is reported not assignable, with the reason (`assignable`, host page and REST)
 - [x] Host identity for placement: CPU generation (`HostHardware.cpu_generation`), OS release (`OperatingSystem.id`, `version_id`) and the active TuneD profile (`HostCapabilities.tuned_profile`) are reported and shown on the host page
 - [ ] Use them: refuse a live migration to an older CPU generation, and gate the SAP profile on a TuneD profile such as `sap-hana` or `virtual-host`
 - [ ] Capability gates: IOMMU enabled, VFIO available, huge pages configured; none of passthrough or privileged pinning on session-only hosts
@@ -203,7 +204,7 @@ CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by readi
 ## UI follow-ups (design only)
 
 - [x] Volumes of a pool on demand: command plus a dedicated reply message, short server-side cache, stale value shown with its age, timeout, refresh button, limit/paging
-- [ ] Network detail from the agent: DHCP range, static host entries, IPv6 (additive proto fields)
+- [x] Network detail from the agent: DHCP range, domain, static host entries, leases, IPv6 (additive proto fields)
 - [ ] Cluster-level networks and storage, derived from the hosts (not before clusters can be compared)
 - [ ] Header status indicator for hosts that need attention
 - [x] VNC console toolbar: full screen, scaling, quality, special keys (Ctrl+Alt+Del and others); clipboard sync still open

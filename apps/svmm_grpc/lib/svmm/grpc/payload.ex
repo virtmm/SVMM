@@ -9,6 +9,7 @@ defmodule Svmm.Grpc.Payload do
     CommandProgress,
     CommandResult,
     DomainCapabilities,
+    Goodbye,
     Heartbeat,
     HostCapabilities,
     HostHardware,
@@ -18,7 +19,7 @@ defmodule Svmm.Grpc.Payload do
     PoolVolumes
   }
 
-  alias Svmm.Agent.V1.{Registration, Vm, VmAddresses, VmSyncComplete, VmUsage}
+  alias Svmm.Agent.V1.{Registration, Vm, VmAddresses, VmSnapshots, VmSyncComplete, VmUsage}
 
   @spec from_proto(atom(), struct()) :: map()
   def from_proto(:heartbeat, %Heartbeat{} = hb),
@@ -47,8 +48,24 @@ defmodule Svmm.Grpc.Payload do
       vcpus: vm.vcpus,
       memory_bytes: vm.memory_bytes,
       xml: vm.xml,
-      observed_at: timestamp(vm.observed_at)
+      observed_at: timestamp(vm.observed_at),
+      autostart: vm.autostart,
+      persistent: vm.persistent,
+      inactive_xml: vm.inactive_xml,
+      max_memory_bytes: vm.max_memory_bytes,
+      current_memory_bytes: vm.current_memory_bytes,
+      online_vcpus: vm.online_vcpus,
+      max_vcpus: vm.max_vcpus,
+      snapshot_count: vm.snapshot_count
     }
+  end
+
+  def from_proto(:goodbye, %Goodbye{} = g) do
+    %{reason: goodbye_reason(g.reason), message: g.message, expected_seconds: g.expected_seconds}
+  end
+
+  def from_proto(:vm_snapshots, %VmSnapshots{} = s) do
+    %{vm_uuid: s.vm_uuid, snapshots: Enum.map(s.snapshots, &snapshot/1)}
   end
 
   def from_proto(:vm_sync_complete, %VmSyncComplete{vm_uuids: uuids}), do: %{vm_uuids: uuids}
@@ -70,7 +87,8 @@ defmodule Svmm.Grpc.Payload do
       networks: Enum.map(res.networks, &network/1),
       pools: Enum.map(res.pools, &pool/1),
       devices: Enum.map(res.devices, &node_device/1),
-      interfaces: Enum.map(res.interfaces, &host_interface/1)
+      interfaces: Enum.map(res.interfaces, &host_interface/1),
+      topology: topology(res.topology)
     }
   end
 
@@ -139,7 +157,9 @@ defmodule Svmm.Grpc.Payload do
       class: d.class,
       iommu_group: d.iommu_group,
       driver: d.driver,
-      numa_node: d.numa_node
+      numa_node: d.numa_node,
+      assignable: d.assignable,
+      assignable_reason: d.assignable_reason
     }
   end
 
@@ -167,9 +187,71 @@ defmodule Svmm.Grpc.Payload do
       bridge: n.bridge,
       forward_mode: n.forward_mode,
       address: n.address,
-      dhcp: n.dhcp
+      dhcp: n.dhcp,
+      dhcp_start: n.dhcp_start,
+      dhcp_end: n.dhcp_end,
+      domain: n.domain,
+      ipv6_address: n.ipv6_address,
+      static_hosts: Enum.map(n.static_hosts, &%{mac: &1.mac, name: &1.name, ip: &1.ip}),
+      leases:
+        Enum.map(
+          n.leases,
+          &%{
+            mac: &1.mac,
+            ip: &1.ip,
+            hostname: &1.hostname,
+            expires_at: if(&1.expires_at > 0, do: DateTime.from_unix!(&1.expires_at))
+          }
+        )
     }
   end
+
+  defp snapshot(%VmSnapshots.Snapshot{} = s) do
+    %{
+      name: s.name,
+      parent: s.parent,
+      description: s.description,
+      state: s.state,
+      created_at: timestamp(s.created_at),
+      current: s.current,
+      kind: s.kind,
+      memory: s.memory
+    }
+  end
+
+  defp topology(nil), do: nil
+
+  defp topology(%HostResources.HostTopology{} = t) do
+    %{
+      sockets: t.sockets,
+      cores_per_socket: t.cores_per_socket,
+      threads_per_core: t.threads_per_core,
+      cpu_mhz: t.cpu_mhz,
+      memory_bytes: t.memory_bytes,
+      numa_cells: Enum.map(t.numa_cells, &numa_cell/1),
+      hugepages: Enum.map(t.hugepages, &hugepages/1)
+    }
+  end
+
+  defp numa_cell(%HostResources.NumaCell{} = c) do
+    %{
+      id: c.id,
+      memory_bytes: c.memory_bytes,
+      free_bytes: c.free_bytes,
+      cpus: c.cpus,
+      hugepages: Enum.map(c.hugepages, &hugepages/1),
+      distances: c.distances
+    }
+  end
+
+  defp hugepages(%HostResources.HugePages{} = h),
+    do: %{size_kib: h.size_kib, total: h.total, free: h.free}
+
+  defp goodbye_reason(:REASON_REBOOT), do: :reboot
+  defp goodbye_reason(:REASON_POWEROFF), do: :poweroff
+  defp goodbye_reason(:REASON_MAINTENANCE), do: :maintenance
+  defp goodbye_reason(:REASON_AGENT_RESTART), do: :agent_restart
+  defp goodbye_reason(_), do: :unspecified
 
   defp pool(%HostResources.StoragePool{} = p) do
     %{

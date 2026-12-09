@@ -634,7 +634,7 @@ defmodule SvmmWeb.HostLive.Show do
             >
               Create VM
             </.link>
-            <.alive_badge alive={@host.alive?} />
+            <.alive_badge alive={@host.alive?} goodbye={@host.goodbye} />
           </:actions>
         </.page_header>
       </div>
@@ -826,7 +826,9 @@ defmodule SvmmWeb.HostLive.Show do
                       libvirt unavailable<span :if={conn.libvirt_error != ""}>: {conn.libvirt_error}</span>
                     </div>
                   </td>
-                  <td class="px-4 py-2"><.alive_badge alive={conn.alive?} /></td>
+                  <td class="px-4 py-2">
+                    <.alive_badge alive={conn.alive?} goodbye={conn.goodbye} />
+                  </td>
                   <td class="px-4 py-2 text-base-content/70">{Format.ago(conn.last_seen, @now)}</td>
                 </tr>
               </tbody>
@@ -996,6 +998,27 @@ defmodule SvmmWeb.HostLive.Show do
       </details>
 
       <div class="mt-8 grid gap-4 lg:grid-cols-2">
+        <details
+          :if={reported_topology(@host)}
+          phx-mounted={JS.ignore_attributes(["open"])}
+          id="topology-card"
+          class="rounded-xl border border-base-300 p-4 lg:col-span-2"
+        >
+          <summary class="cursor-pointer text-sm font-semibold">
+            <span id="topology-summary">
+              {length(reported_topology(@host).numa_cells)} NUMA {if length(
+                                                                       reported_topology(@host).numa_cells
+                                                                     ) == 1,
+                                                                     do: "cell",
+                                                                     else: "cells"}
+            </span>
+            <span class="font-normal text-base-content/50">(CPU, memory and huge pages)</span>
+          </summary>
+          <div class="mt-3">
+            <.host_topology id="host-topology" topology={reported_topology(@host)} />
+          </div>
+        </details>
+
         <details
           phx-mounted={JS.ignore_attributes(["open"])}
           id="networks-card"
@@ -1188,6 +1211,11 @@ defmodule SvmmWeb.HostLive.Show do
 
   # The host's PCI devices and own interfaces belong to the machine, not to a libvirt connection:
   # the system connection's report is used, or the first one that has any.
+  # The CPU, NUMA and huge page layout the host reported, or nil.
+  defp reported_topology(host) do
+    host |> reporting() |> Enum.find_value(&Map.get(&1.resources, :topology))
+  end
+
   defp host_report(host, key) do
     host
     |> reporting()

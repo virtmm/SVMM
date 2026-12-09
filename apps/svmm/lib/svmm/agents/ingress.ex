@@ -19,10 +19,18 @@ defmodule Svmm.Agents.Ingress do
       capabilities: %{libvirt_version, hypervisor_type, hypervisor_version, hardware_virtualization,
       max_vcpus, guest_architectures, available_tools, tuned_profile}}}`
     * `:vm` - `%{change: :added | :modified | :removed, uuid, name, state, vcpus,
-      memory_bytes, xml, observed_at}`
+      memory_bytes, xml, observed_at, autostart (nil: unknown), persistent (nil: unknown),
+      inactive_xml (the saved definition, only when it differs from `xml`), max_memory_bytes,
+      current_memory_bytes, online_vcpus, max_vcpus, snapshot_count}`
+    * `:goodbye` - `%{reason: :reboot | :poweroff | :maintenance | :agent_restart | :unspecified,
+      message, expected_seconds}`; the agent is closing the stream on purpose. Kept on the agent in
+      `Svmm.Agents.Registry` until its next heartbeat or registration
+    * `:vm_snapshots` - `%{vm_uuid, snapshots: [%{name, parent, description, state, created_at,
+      current, kind, memory}]}`, every snapshot of one VM; kept in `Svmm.Agents.VmSnapshots`
     * `:vm_sync_complete` - `%{vm_uuids: [String.t()]}`
-    * `:host_resources` - `%{networks: [map()], pools: [map()], devices: [map()], interfaces: [map()]}`, the
-      connection's virtual networks and storage pools, the host's PCI devices and its own network interfaces; kept in `Svmm.Agents.HostResources`
+    * `:host_resources` - `%{networks: [map()], pools: [map()], devices: [map()], interfaces: [map()], topology: nil | map()}`, the
+      connection's virtual networks (with DHCP range, domain, IPv6, static hosts and leases) and storage pools,
+      the host's PCI devices (with `assignable`), its own network interfaces and its CPU/NUMA/huge-page `topology`; kept in `Svmm.Agents.HostResources`
     * `:vm_addresses` - `%{vms: [%{vm_uuid, interfaces: [%{name, mac, addresses: [%{ip, prefix, family,
       source: "agent" | "lease" | "arp"}]}]}]}`, the IPs of the running VMs; kept in `Svmm.Agents.VmAddresses`
     * `:vm_usage` - `%{samples: [%{vm_uuid, observed_at, vcpus, cpu_time_ns, memory_total_bytes,
@@ -43,6 +51,7 @@ defmodule Svmm.Agents.Ingress do
     PoolVolumes,
     Registry,
     VmAddresses,
+    VmSnapshots,
     VmStates,
     VmUsage
   }
@@ -70,6 +79,8 @@ defmodule Svmm.Agents.Ingress do
               :host_resources,
               :vm_addresses,
               :pool_volumes,
+              :vm_snapshots,
+              :goodbye,
               :command_result,
               :command_progress
             ],
@@ -80,7 +91,24 @@ defmodule Svmm.Agents.Ingress do
 
   defp registry_metadata(%Event{payload: payload}), do: payload
 
+  defp store(%Event{kind: :heartbeat} = ev, _now) do
+    Registry.clear_goodbye(ev.agent_id)
+  end
+
+  defp store(%Event{kind: :goodbye} = ev, now) do
+    Registry.put_goodbye(
+      ev.agent_id,
+      Map.take(ev.payload, [:reason, :message, :expected_seconds]),
+      now
+    )
+  end
+
+  defp store(%Event{kind: :vm_snapshots, payload: payload} = ev, _now),
+    do: VmSnapshots.put(ev.agent_id, payload)
+
   defp store(%Event{kind: :registration} = ev, now) do
+    Registry.clear_goodbye(ev.agent_id)
+
     case Topology.register(ev.agent_id, ev.payload, now) do
       :ok ->
         :ok
@@ -93,6 +121,7 @@ defmodule Svmm.Agents.Ingress do
   defp store(%Event{kind: :vm, payload: %{change: :removed, uuid: uuid}} = ev, _now)
        when is_binary(uuid) and uuid != "" do
     Topology.delete_vm(ev.agent_id, uuid)
+    VmSnapshots.delete(ev.agent_id, uuid)
     Svmm.Workloads.unmark(uuid)
     VmStates.delete(ev.agent_id, uuid)
     VmUsage.delete(ev.agent_id, uuid)
@@ -112,6 +141,7 @@ defmodule Svmm.Agents.Ingress do
     uuids = Map.get(ev.payload, :vm_uuids, [])
     Topology.sync_vms(ev.agent_id, uuids)
     VmStates.sync(ev.agent_id, uuids)
+    VmSnapshots.sync(ev.agent_id, uuids)
   end
 
   defp store(%Event{kind: :vm_usage, payload: %{samples: samples}} = ev, now),

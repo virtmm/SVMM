@@ -2,6 +2,7 @@ defmodule Svmm.Grpc.PayloadTest do
   use ExUnit.Case, async: true
 
   alias Svmm.Agent.V1.{
+    Goodbye,
     Heartbeat,
     DomainCapabilities,
     HostCapabilities,
@@ -12,6 +13,7 @@ defmodule Svmm.Grpc.PayloadTest do
     OperatingSystem,
     Registration,
     Vm,
+    VmSnapshots,
     VmSyncComplete
   }
 
@@ -207,6 +209,157 @@ defmodule Svmm.Grpc.PayloadTest do
 
     assert %{change: :modified, state: :unknown, observed_at: nil} =
              Payload.from_proto(:vm, %Vm{})
+  end
+
+  test "the settings, ceilings and flags of a vm are mapped; unset flags stay nil" do
+    vm = %Vm{
+      uuid: "v",
+      autostart: true,
+      persistent: false,
+      inactive_xml: "<domain/>",
+      max_memory_bytes: 16,
+      current_memory_bytes: 8,
+      online_vcpus: 2,
+      max_vcpus: 8,
+      snapshot_count: 3
+    }
+
+    assert %{
+             autostart: true,
+             persistent: false,
+             inactive_xml: "<domain/>",
+             max_memory_bytes: 16,
+             current_memory_bytes: 8,
+             online_vcpus: 2,
+             max_vcpus: 8,
+             snapshot_count: 3
+           } = Payload.from_proto(:vm, vm)
+
+    assert %{autostart: nil, persistent: nil, inactive_xml: "", snapshot_count: 0} =
+             Payload.from_proto(:vm, %Vm{})
+  end
+
+  test "goodbye and snapshots are mapped" do
+    for {reason, atom} <- [
+          REASON_REBOOT: :reboot,
+          REASON_POWEROFF: :poweroff,
+          REASON_MAINTENANCE: :maintenance,
+          REASON_AGENT_RESTART: :agent_restart,
+          REASON_UNSPECIFIED: :unspecified
+        ] do
+      assert %{reason: ^atom, message: "m", expected_seconds: 60} =
+               Payload.from_proto(:goodbye, %Goodbye{
+                 reason: reason,
+                 message: "m",
+                 expected_seconds: 60
+               })
+    end
+
+    snaps = %VmSnapshots{
+      vm_uuid: "v",
+      snapshots: [
+        %VmSnapshots.Snapshot{
+          name: "s1",
+          parent: "s0",
+          state: "running",
+          current: true,
+          kind: "external",
+          memory: true,
+          created_at: %Google.Protobuf.Timestamp{seconds: 1_700_000_000}
+        }
+      ]
+    }
+
+    assert %{
+             vm_uuid: "v",
+             snapshots: [
+               %{
+                 name: "s1",
+                 parent: "s0",
+                 current: true,
+                 kind: "external",
+                 memory: true,
+                 created_at: %DateTime{}
+               }
+             ]
+           } = Payload.from_proto(:vm_snapshots, snaps)
+  end
+
+  test "host topology, assignable devices and network detail are mapped" do
+    res = %HostResources{
+      topology: %HostResources.HostTopology{
+        sockets: 2,
+        cores_per_socket: 8,
+        threads_per_core: 2,
+        cpu_mhz: 3000,
+        memory_bytes: 64,
+        hugepages: [%HostResources.HugePages{size_kib: 2048, total: 10, free: 4}],
+        numa_cells: [
+          %HostResources.NumaCell{
+            id: 1,
+            memory_bytes: 32,
+            free_bytes: 8,
+            cpus: [0, 1],
+            distances: [21, 10],
+            hugepages: [%HostResources.HugePages{size_kib: 1_048_576, total: 2, free: 1}]
+          }
+        ]
+      },
+      devices: [
+        %HostResources.NodeDevice{
+          address: "0000:00:02.0",
+          assignable: false,
+          assignable_reason: "used by the host"
+        },
+        %HostResources.NodeDevice{address: "0000:01:00.0"}
+      ],
+      networks: [
+        %HostResources.Network{
+          name: "default",
+          dhcp_start: "192.168.122.2",
+          dhcp_end: "192.168.122.254",
+          domain: "lab",
+          ipv6_address: "fd00::1/64",
+          static_hosts: [%HostResources.HostEntry{mac: "m", name: "n", ip: "192.168.122.9"}],
+          leases: [
+            %HostResources.Lease{
+              mac: "m2",
+              ip: "192.168.122.10",
+              hostname: "h",
+              expires_at: 1_700_000_000
+            },
+            %HostResources.Lease{mac: "m3", ip: "192.168.122.11"}
+          ]
+        }
+      ]
+    }
+
+    assert %{
+             topology: %{
+               sockets: 2,
+               cores_per_socket: 8,
+               threads_per_core: 2,
+               hugepages: [%{size_kib: 2048, free: 4}],
+               numa_cells: [
+                 %{id: 1, cpus: [0, 1], distances: [21, 10], hugepages: [%{size_kib: 1_048_576}]}
+               ]
+             },
+             devices: [
+               %{assignable: false, assignable_reason: "used by the host"},
+               %{assignable: nil}
+             ],
+             networks: [
+               %{
+                 dhcp_start: "192.168.122.2",
+                 domain: "lab",
+                 ipv6_address: "fd00::1/64",
+                 static_hosts: [%{name: "n", ip: "192.168.122.9"}],
+                 leases: [%{hostname: "h", expires_at: %DateTime{}}, %{expires_at: nil}]
+               }
+             ]
+           } = Payload.from_proto(:host_resources, res)
+
+    assert %{topology: nil} = Payload.from_proto(:host_resources, %HostResources{})
   end
 
   test "all vm states" do

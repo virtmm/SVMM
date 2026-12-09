@@ -164,6 +164,141 @@ defmodule SvmmWeb.HostPageLiveTest do
     refute has_element?(view, "#running-commands")
   end
 
+  test "the topology, assignable devices and network detail of the host are shown",
+       %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+
+    send_event(ctx.agent, :host_resources, %{
+      networks: [
+        %{
+          name: "default",
+          uuid: "n1",
+          active: true,
+          persistent: true,
+          autostart: true,
+          bridge: "virbr0",
+          forward_mode: "nat",
+          address: "192.168.122.1/24",
+          dhcp: true,
+          dhcp_start: "192.168.122.2",
+          dhcp_end: "192.168.122.254",
+          domain: "lab.test",
+          ipv6_address: "fd00::1/64",
+          static_hosts: [%{mac: "52:54:00:00:00:09", name: "db", ip: "192.168.122.9"}],
+          leases: [
+            %{mac: "52:54:00:00:00:0a", ip: "192.168.122.10", hostname: "web", expires_at: nil}
+          ]
+        }
+      ],
+      pools: [],
+      devices: [
+        %{
+          name: "pci_0",
+          type: "pci",
+          address: "0000:00:02.0",
+          vendor_id: "8086",
+          product_id: "1",
+          vendor: "Intel",
+          product: "GPU",
+          class: "vga",
+          iommu_group: 1,
+          driver: "i915",
+          numa_node: 0,
+          assignable: false,
+          assignable_reason: "used by the host"
+        },
+        %{
+          name: "pci_1",
+          type: "pci",
+          address: "0000:01:00.0",
+          vendor_id: "10de",
+          product_id: "2",
+          vendor: "Nvidia",
+          product: "T4",
+          class: "3d",
+          iommu_group: 2,
+          driver: "vfio-pci",
+          numa_node: 1,
+          assignable: true,
+          assignable_reason: ""
+        },
+        %{
+          name: "pci_2",
+          type: "pci",
+          address: "0000:02:00.0",
+          vendor_id: "1",
+          product_id: "3",
+          vendor: "V",
+          product: "P",
+          class: "net",
+          iommu_group: -1,
+          driver: "",
+          numa_node: -1,
+          assignable: nil,
+          assignable_reason: ""
+        }
+      ],
+      topology: %{
+        sockets: 2,
+        cores_per_socket: 8,
+        threads_per_core: 2,
+        cpu_mhz: 2900,
+        memory_bytes: 68_719_476_736,
+        hugepages: [%{size_kib: 2048, total: 100, free: 40}],
+        numa_cells: [
+          %{
+            id: 0,
+            memory_bytes: 34_359_738_368,
+            free_bytes: 10_737_418_240,
+            cpus: [0, 1, 2, 3, 8],
+            hugepages: [],
+            distances: [10, 21]
+          },
+          %{
+            id: 1,
+            memory_bytes: 34_359_738_368,
+            free_bytes: 20_000_000_000,
+            cpus: [4, 5, 6, 7],
+            hugepages: [],
+            distances: [21, 10]
+          }
+        ]
+      }
+    })
+
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+
+    assert has_element?(view, "#topology-card[phx-mounted]")
+    assert has_element?(view, "#topology-summary", "2 NUMA cells")
+    assert has_element?(view, "#host-topology-cpu", "2 socket(s)")
+    assert has_element?(view, "#host-topology-hugepages", "40 of 100 free")
+    assert has_element?(view, "#host-topology-cell-0", "0-3, 8")
+    assert has_element?(view, "#host-topology-cell-1", "4-7")
+
+    assert has_element?(view, "[id$=assignable]", "used by the host")
+    assert has_element?(view, "#host-devices-0000_01_00_0-assignable", "yes")
+    assert has_element?(view, "#host-devices-0000_02_00_0-assignable", "unknown")
+
+    base = "#networks-#{ctx.agent}-default"
+    assert has_element?(view, "#{base}-range", "192.168.122.2 - 192.168.122.254")
+    assert has_element?(view, "#{base}-detail", "lab.test")
+    assert has_element?(view, "#{base}-detail", "fd00::1/64")
+    assert has_element?(view, "#{base}-static-hosts", "db 192.168.122.9")
+    assert has_element?(view, "#{base}-leases", "web")
+  end
+
+  test "a host whose agent said goodbye shows why it is away", %{conn: conn} = ctx do
+    setup_host(ctx, :running)
+    send_event(ctx.agent, :goodbye, %{reason: :reboot, message: "", expected_seconds: 0})
+    _ = :sys.get_state(Svmm.Agents.Registry)
+
+    {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
+    assert has_element?(view, "[data-goodbye=reboot]", "rebooting")
+
+    {:ok, index, _} = live(conn, ~p"/hosts")
+    assert has_element?(index, "[data-goodbye=reboot]", "rebooting")
+  end
+
   test "an unlike host is refused by the cluster, and the page says why", %{conn: conn} = ctx do
     other_agent = ctx.agent <> "-b"
     other_host = ctx.host <> "-b"

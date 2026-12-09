@@ -213,6 +213,61 @@ defmodule Svmm.Grpc.AgentServerTest do
     GRPC.Stub.end_stream(stream)
   end
 
+  test "goodbye is kept on the agent until its next heartbeat", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    stream = Stub.connect(channel)
+    source = "svmm-agent/#{id}"
+
+    goodbye = %Svmm.Agent.V1.Goodbye{
+      reason: :REASON_REBOOT,
+      message: "SIGTERM",
+      expected_seconds: 120
+    }
+
+    GRPC.Stub.send_request(stream, Events.new_goodbye(source, goodbye))
+
+    assert_receive %Event{kind: :goodbye, agent_id: ^id}, 5_000
+
+    assert %{
+             goodbye: %{
+               reason: :reboot,
+               message: "SIGTERM",
+               expected_seconds: 120,
+               at: %DateTime{}
+             }
+           } =
+             Registry.get_agent(id)
+
+    GRPC.Stub.send_request(stream, Events.new_heartbeat(source, "0.2.0"))
+    assert_receive %Event{kind: :heartbeat, agent_id: ^id}, 5_000
+    refute Map.has_key?(Registry.get_agent(id), :goodbye)
+    GRPC.Stub.end_stream(stream)
+  end
+
+  test "snapshots reach the store and a removed VM forgets them", %{channel: channel} do
+    id = "agent-#{System.unique_integer([:positive])}"
+    stream = Stub.connect(channel)
+    source = "svmm-agent/#{id}"
+
+    snaps = %Svmm.Agent.V1.VmSnapshots{
+      vm_uuid: "u9",
+      snapshots: [%Svmm.Agent.V1.VmSnapshots.Snapshot{name: "s1", current: true}]
+    }
+
+    GRPC.Stub.send_request(stream, Events.new_vm_snapshots(source, snaps))
+    assert_receive %Event{kind: :vm_snapshots, agent_id: ^id}, 5_000
+    assert [%{name: "s1", current: true}] = Svmm.Agents.VmSnapshots.get(id, "u9")
+
+    GRPC.Stub.send_request(
+      stream,
+      Events.new_vm(source, %Svmm.Agent.V1.Vm{change: :CHANGE_REMOVED, uuid: "u9"})
+    )
+
+    assert_receive %Event{kind: :vm, agent_id: ^id}, 5_000
+    assert Svmm.Agents.VmSnapshots.get(id, "u9") == []
+    GRPC.Stub.end_stream(stream)
+  end
+
   test "pool volumes reach the store", %{channel: channel} do
     id = "agent-#{System.unique_integer([:positive])}"
     stream = Stub.connect(channel)

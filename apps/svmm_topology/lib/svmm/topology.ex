@@ -297,6 +297,15 @@ defmodule Svmm.Topology do
       vcpus: Map.get(vm, :vcpus, 0),
       memory_bytes: Map.get(vm, :memory_bytes, 0),
       xml: Map.get(vm, :xml, ""),
+      # Optional bools: nil is "the agent did not say", never false.
+      autostart: Map.get(vm, :autostart),
+      persistent: Map.get(vm, :persistent),
+      inactive_xml: Map.get(vm, :inactive_xml, ""),
+      max_memory_bytes: Map.get(vm, :max_memory_bytes, 0),
+      current_memory_bytes: Map.get(vm, :current_memory_bytes, 0),
+      online_vcpus: Map.get(vm, :online_vcpus, 0),
+      max_vcpus: Map.get(vm, :max_vcpus, 0),
+      snapshot_count: Map.get(vm, :snapshot_count, 0),
       updated_at: now
     }
 

@@ -72,6 +72,48 @@ defmodule Svmm.Agents.IngressTest do
              |> Enum.all?(&(&1 in [:agent_version, :connection_type, :user]))
     end
 
+    test "snapshots are replaced by each report and forgotten with the VM" do
+      snap = fn name, at ->
+        %{
+          name: name,
+          parent: "",
+          description: "",
+          state: "shutoff",
+          created_at: at,
+          current: false,
+          kind: "internal",
+          memory: false
+        }
+      end
+
+      first = ~U[2026-01-01 10:00:00Z]
+      second = ~U[2026-01-02 10:00:00Z]
+
+      Ingress.handle(
+        ev(:vm_snapshots, %{
+          vm_uuid: "ingress-s1",
+          snapshots: [snap.("b", second), snap.("a", first)]
+        })
+      )
+
+      assert ["a", "b"] =
+               "ingress-agent" |> Svmm.Agents.VmSnapshots.get("ingress-s1") |> Enum.map(& &1.name)
+
+      Ingress.handle(ev(:vm_snapshots, %{vm_uuid: "ingress-s1", snapshots: [snap.("c", first)]}))
+
+      assert ["c"] =
+               "ingress-agent" |> Svmm.Agents.VmSnapshots.get("ingress-s1") |> Enum.map(& &1.name)
+
+      # A full refresh without the VM forgets its snapshots, an empty list too.
+      Ingress.handle(ev(:vm_sync_complete, %{vm_uuids: []}))
+      assert Svmm.Agents.VmSnapshots.get("ingress-agent", "ingress-s1") == []
+
+      Ingress.handle(ev(:vm_snapshots, %{vm_uuid: "ingress-s2", snapshots: [snap.("x", first)]}))
+      Ingress.handle(ev(:vm_snapshots, %{vm_uuid: "ingress-s2", snapshots: []}))
+      assert Svmm.Agents.VmSnapshots.get("ingress-agent", "ingress-s2") == []
+      assert :ok = Svmm.Agents.VmSnapshots.put("ingress-agent", %{bogus: true})
+    end
+
     test "malformed registration and vm events do not crash" do
       assert :ok = Ingress.handle(ev(:registration, %{hostname: "old-shape"}))
       assert :ok = Ingress.handle(ev(:vm, %{uuid: ""}))

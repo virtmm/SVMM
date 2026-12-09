@@ -224,6 +224,7 @@ defmodule Svmm.Inventory do
       hosts: Map.new(Topology.list_hosts(), &{&1.uuid, &1}),
       connections: Topology.list_connections(),
       last_seen: registry_last_seen(),
+      goodbyes: registry_goodbyes(),
       vm_counts: Enum.frequencies_by(Topology.list_vms(), & &1.agent_id),
       workloads: Svmm.Workloads.all()
     }
@@ -243,6 +244,11 @@ defmodule Svmm.Inventory do
       connections: connections,
       alive?: Enum.any?(connections, & &1.alive?),
       last_seen: last_seen,
+      goodbye:
+        connections
+        |> Enum.map(& &1.goodbye)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.max_by(& &1.at, DateTime, fn -> nil end),
       limited_visibility?:
         connections != [] and Enum.all?(connections, &(&1.connection_type == :session)),
       vm_count: connections |> Enum.map(&Map.get(ctx.vm_counts, &1.agent_id, 0)) |> Enum.sum()
@@ -258,7 +264,19 @@ defmodule Svmm.Inventory do
     |> Map.put(:last_seen, last_seen)
     |> Map.put(:resources, HostResources.get(conn.agent_id))
     |> Map.put(:alive?, Liveness.alive?(last_seen, ctx.now))
+    |> Map.put(:goodbye, announced(Map.get(ctx.goodbyes, conn.agent_id), ctx.now))
   end
+
+  # How long past its expected absence a goodbye still explains an offline agent.
+  @goodbye_grace 300
+
+  # The goodbye of an agent while it still explains its absence: an agent that said it would be away
+  # for 2 minutes and is not back after that and a grace period is just offline.
+  defp announced(nil, _now), do: nil
+  defp announced(%{expected_seconds: s} = g, _now) when s in [nil, 0], do: g
+
+  defp announced(g, now),
+    do: if(DateTime.diff(now, g.at) <= g.expected_seconds + @goodbye_grace, do: g)
 
   defp vm_view(vm, ctx) do
     conn = Enum.find(ctx.connections, &(&1.agent_id == vm.agent_id))
@@ -267,7 +285,13 @@ defmodule Svmm.Inventory do
     cluster_id = host && host.cluster_id
     state = VmStates.get(vm.agent_id, vm.uuid)
 
+    # `xml` is the saved definition, as every consumer expects (edit, devices, checks); the agent
+    # sends the running one in `xml` and the saved one in `inactive_xml` when they differ.
+    saved = if Map.get(vm, :inactive_xml) in [nil, ""], do: vm.xml, else: vm.inactive_xml
+
     Map.merge(vm, %{
+      xml: saved,
+      live_xml: vm.xml,
       state: state,
       host_uuid: host && host.uuid,
       host_name: host && display_name(host),
@@ -306,6 +330,14 @@ defmodule Svmm.Inventory do
 
   defp latest([]), do: nil
   defp latest(dates), do: Enum.max(dates, DateTime)
+
+  defp registry_goodbyes do
+    Registry.list_agents()
+    |> Enum.filter(&Map.has_key?(&1, :goodbye))
+    |> Map.new(&{&1.agent_id, &1.goodbye})
+  catch
+    :exit, _ -> %{}
+  end
 
   defp registry_last_seen do
     Map.new(Registry.list_agents(), &{&1.agent_id, &1.last_seen})

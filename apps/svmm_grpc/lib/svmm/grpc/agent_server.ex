@@ -164,6 +164,12 @@ defmodule Svmm.Grpc.AgentServer do
       type == Events.type_vm_addresses() ->
         ev |> Events.parse_vm_addresses() |> wrap(:vm_addresses)
 
+      type == Events.type_goodbye() ->
+        ev |> Events.parse_goodbye() |> wrap(:goodbye)
+
+      type == Events.type_vm_snapshots() ->
+        ev |> Events.parse_vm_snapshots() |> wrap(:vm_snapshots)
+
       type == Events.type_pool_volumes() ->
         ev |> Events.parse_pool_volumes() |> wrap(:pool_volumes)
 

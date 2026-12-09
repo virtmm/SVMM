@@ -17,6 +17,7 @@ defmodule Svmm.Agents.HostResources do
           pools: [map()],
           devices: [map()],
           interfaces: [map()],
+          topology: map() | nil,
           reported_at: DateTime.t()
         }
 
@@ -31,6 +32,7 @@ defmodule Svmm.Agents.HostResources do
       pools: pools,
       devices: Map.get(report, :devices, []),
       interfaces: Map.get(report, :interfaces, []),
+      topology: Map.get(report, :topology),
       reported_at: now
     }
 

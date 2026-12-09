@@ -36,24 +36,44 @@ defmodule SvmmWeb.InventoryComponents do
   end
 
   attr :alive, :boolean, required: true
+  attr :goodbye, :map, default: nil, doc: "the agent's announced absence (`goodbye`), or nil"
   attr :class, :string, default: nil
 
+  @doc """
+  Alive or offline. An agent that announced it is leaving (a reboot, a poweroff, maintenance or
+  its own restart) says so instead of plain "offline".
+  """
   def alive_badge(assigns) do
+    assigns = assign(assigns, :announced, goodbye_text(assigns.goodbye))
+
     ~H"""
     <span
       class={[
         "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
-        @alive && "bg-success/15 text-success",
-        !@alive && "bg-base-300/60 text-base-content/60",
+        @alive && !@announced && "bg-success/15 text-success",
+        @announced && "bg-warning/15 text-warning",
+        !@alive && !@announced && "bg-base-300/60 text-base-content/60",
         @class
       ]}
       data-alive={to_string(@alive)}
+      data-goodbye={@goodbye && to_string(@goodbye.reason)}
     >
-      <span class={["size-1.5 rounded-full", (@alive && "bg-success") || "bg-base-content/40"]} />
-      {if @alive, do: "alive", else: "offline"}
+      <span class={[
+        "size-1.5 rounded-full",
+        (@announced && "bg-warning") || (@alive && "bg-success") || "bg-base-content/40"
+      ]} />
+      {@announced || if(@alive, do: "alive", else: "offline")}
     </span>
     """
   end
+
+  @doc "The words for an announced absence, or nil."
+  def goodbye_text(%{reason: :reboot}), do: "rebooting"
+  def goodbye_text(%{reason: :poweroff}), do: "powering off"
+  def goodbye_text(%{reason: :maintenance}), do: "maintenance"
+  def goodbye_text(%{reason: :agent_restart}), do: "agent restarting"
+  def goodbye_text(%{}), do: "leaving"
+  def goodbye_text(nil), do: nil
 
   attr :id, :string, required: true
   attr :label, :string, required: true

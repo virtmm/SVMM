@@ -332,6 +332,138 @@ defmodule SvmmWeb.APITest do
       assert is_map(body["topology"])
     end
 
+    test "a VM carries what the agent says, its parsed settings, pending changes and snapshots",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "viewer")
+      %{agent: agent, uuid: uuid} = ctx.vm_a
+
+      live =
+        "<domain><name>x</name><memory unit='MiB'>2048</memory><vcpu current='1'>2</vcpu>" <>
+          "<os><type arch='x86_64' machine='q35'>hvm</type></os></domain>"
+
+      send_event(agent, :vm, %{
+        change: :modified,
+        uuid: uuid,
+        name: "vm-a",
+        state: :running,
+        vcpus: 1,
+        memory_bytes: 2_147_483_648,
+        xml: live,
+        autostart: true,
+        persistent: true,
+        inactive_xml: String.replace(live, "<vcpu current='1'>2</vcpu>", "<vcpu>4</vcpu>"),
+        max_memory_bytes: 4_294_967_296,
+        current_memory_bytes: 0,
+        online_vcpus: 1,
+        max_vcpus: 4,
+        snapshot_count: 1
+      })
+
+      send_event(agent, :vm_snapshots, %{
+        vm_uuid: uuid,
+        snapshots: [
+          %{
+            name: "base",
+            parent: "",
+            description: "",
+            state: "shutoff",
+            created_at: DateTime.utc_now(),
+            current: true,
+            kind: "internal",
+            memory: false
+          }
+        ]
+      })
+
+      assert %{"vm" => vm} =
+               json_response(call(conn, :get, "/api/v1/vms/#{agent}/#{uuid}", secret), 200)
+
+      assert %{
+               "autostart" => true,
+               "persistent" => true,
+               "max_memory_bytes" => 4_294_967_296,
+               "current_memory_bytes" => nil,
+               "online_vcpus" => 1,
+               "max_vcpus" => 4,
+               "snapshot_count" => 1,
+               "settings" => %{
+                 "arch" => "x86_64",
+                 "machine" => "q35",
+                 "vcpus" => %{"count" => 1, "max" => 2}
+               },
+               "pending_changes" => [%{"key" => "vcpus", "live" => "1 of 2", "saved" => "4"}],
+               "snapshots" => [%{"name" => "base", "current" => true}]
+             } = vm
+
+      assert vm["inactive_xml"] =~ "<vcpu>4"
+
+      # The list stays light: no settings or snapshots, but the flags are there.
+      listed = json_response(call(conn, :get, "/api/v1/vms", secret), 200)["vms"]
+      mine = Enum.find(listed, &(&1["uuid"] == uuid))
+      assert mine["autostart"] == true
+      refute Map.has_key?(mine, "settings")
+    end
+
+    test "a host carries its topology, assignable devices, network detail and goodbye",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      %{agent: agent, host: host} = ctx.vm_a
+
+      send_event(agent, :host_resources, %{
+        networks: [
+          %{
+            name: "lab",
+            uuid: "n",
+            active: true,
+            persistent: true,
+            bridge: "virbr9",
+            dhcp_start: "10.9.0.2",
+            leases: [],
+            static_hosts: []
+          }
+        ],
+        pools: [],
+        devices: [
+          %{address: "0000:01:00.0", assignable: false, assignable_reason: "iommu disabled"}
+        ],
+        topology: %{
+          sockets: 1,
+          cores_per_socket: 4,
+          threads_per_core: 2,
+          cpu_mhz: 3000,
+          memory_bytes: 1,
+          numa_cells: [
+            %{id: 0, cpus: [0, 1], memory_bytes: 1, free_bytes: 1, hugepages: [], distances: [10]}
+          ],
+          hugepages: []
+        }
+      })
+
+      send_event(agent, :goodbye, %{
+        reason: :maintenance,
+        message: "patching",
+        expected_seconds: 600
+      })
+
+      _ = :sys.get_state(Svmm.Agents.Registry)
+
+      assert %{"host" => h} =
+               json_response(call(conn, :get, "/api/v1/hosts/#{host}", secret), 200)
+
+      assert %{"goodbye" => %{"reason" => "maintenance", "expected_seconds" => 600}} = h
+      [conn_json] = h["connections"]
+      assert %{"goodbye" => %{"message" => "patching"}} = conn_json
+
+      assert %{
+               "networks" => [%{"dhcp_start" => "10.9.0.2"}],
+               "devices" => [%{"assignable" => false, "assignable_reason" => "iommu disabled"}],
+               "topology" => %{
+                 "cores_per_socket" => 4,
+                 "numa_cells" => [%{"id" => 0, "cpus" => [0, 1]}]
+               }
+             } = conn_json["resources"]
+    end
+
     test "a power user cannot reach another cluster, nor what only admins do",
          %{conn: conn, users: u} = ctx do
       secret = token(u, "power_user")

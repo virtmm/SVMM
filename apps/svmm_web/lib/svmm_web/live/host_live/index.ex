@@ -180,12 +180,12 @@ defmodule SvmmWeb.HostLive.Index do
                           @now
                         )}
                       </span>
-                      <.alive_badge alive={conn.alive?} />
+                      <.alive_badge alive={conn.alive?} goodbye={conn.goodbye} />
                     </li>
                   </ul>
                 </details>
               </td>
-              <td class="px-4 py-2"><.alive_badge alive={host.alive?} /></td>
+              <td class="px-4 py-2"><.alive_badge alive={host.alive?} goodbye={host.goodbye} /></td>
               <td class="px-4 py-2 text-base-content/70">{Format.ago(host.last_seen, @now)}</td>
               <td class="px-4 py-2 text-right tabular-nums">{host.cpu_count}</td>
               <td class="px-4 py-2 text-right tabular-nums">{Format.bytes(host.memory_bytes)}</td>
@@ -220,7 +220,7 @@ defmodule SvmmWeb.HostLive.Index do
                     agent {Format.agent_version(conn.agent_version)}
                   </div>
                 </td>
-                <td class="px-4 py-2"><.alive_badge alive={conn.alive?} /></td>
+                <td class="px-4 py-2"><.alive_badge alive={conn.alive?} goodbye={conn.goodbye} /></td>
                 <td class="px-4 py-2 text-xs text-warning">
                   unavailable
                   <div :if={conn.libvirt_error != ""} class="text-base-content/60">

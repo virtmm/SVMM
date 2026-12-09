@@ -18,6 +18,7 @@ defmodule SvmmWeb.API.Serializer do
       cluster_name: h.cluster_name,
       alive: h.alive?,
       last_seen: h.last_seen,
+      goodbye: Map.get(h, :goodbye),
       cpu_model: h.cpu_model,
       cpu_generation: Map.get(h, :cpu_generation, ""),
       os: Map.get(h, :os, %{}),
@@ -39,6 +40,7 @@ defmodule SvmmWeb.API.Serializer do
       last_seen: c.last_seen,
       libvirt_status: c.libvirt_status,
       libvirt_error: c.libvirt_error,
+      goodbye: Map.get(c, :goodbye),
       resources: c.resources
     }
   end
@@ -62,6 +64,14 @@ defmodule SvmmWeb.API.Serializer do
       origin: v.origin,
       origin_source: v.origin_source,
       usage: v.usage,
+      # What the agent says about the domain; nil means it did not say.
+      autostart: Map.get(v, :autostart),
+      persistent: Map.get(v, :persistent),
+      max_memory_bytes: zero_nil(Map.get(v, :max_memory_bytes)),
+      current_memory_bytes: zero_nil(Map.get(v, :current_memory_bytes)),
+      online_vcpus: zero_nil(Map.get(v, :online_vcpus)),
+      max_vcpus: zero_nil(Map.get(v, :max_vcpus)),
+      snapshot_count: Map.get(v, :snapshot_count, 0),
       # IP addresses found by the guest agent, DHCP lease or ARP; [] when none are known.
       addresses: Svmm.Agents.VmAddresses.get(v.agent_id, v.uuid),
       updated_at: v.updated_at
@@ -74,11 +84,30 @@ defmodule SvmmWeb.API.Serializer do
           _ -> nil
         end
 
-      Map.merge(base, %{xml: v.xml, devices: devices})
+      Map.merge(base, %{
+        xml: v.xml,
+        devices: devices,
+        settings: settings(live_xml(v)),
+        inactive_xml: Map.get(v, :inactive_xml, ""),
+        pending_changes: Svmm.VmSettings.pending(live_xml(v), Map.get(v, :inactive_xml)),
+        snapshots: Svmm.Agents.VmSnapshots.get(v.agent_id, v.uuid)
+      })
     else
       base
     end
   end
+
+  defp live_xml(v), do: Map.get(v, :live_xml) || v.xml
+
+  defp settings(xml) do
+    case Svmm.VmSettings.parse(xml) do
+      {:ok, settings} -> settings
+      _ -> nil
+    end
+  end
+
+  defp zero_nil(0), do: nil
+  defp zero_nil(n), do: n
 
   @doc "Disks, shared directories or interfaces read from the XML, with `readonly?` written as `readonly`."
   def devices(list) when is_list(list) do

@@ -127,6 +127,21 @@ defmodule SvmmWeb.ResourceComponents do
                     {if net.dhcp, do: "enabled", else: "off"}
                   </dd>
                 </div>
+                <div :if={Map.get(net, :dhcp_start, "") != ""} id={"#{@id}-#{net.name}-range"}>
+                  <dt class="inline text-base-content/60">DHCP range:</dt><dd class="inline font-mono">
+                    {net.dhcp_start} - {net.dhcp_end}
+                  </dd>
+                </div>
+                <div :if={Map.get(net, :domain, "") != ""}>
+                  <dt class="inline text-base-content/60">Domain:</dt><dd class="inline">
+                    {net.domain}
+                  </dd>
+                </div>
+                <div :if={Map.get(net, :ipv6_address, "") != ""}>
+                  <dt class="inline text-base-content/60">IPv6 address:</dt><dd class="inline font-mono">
+                    {net.ipv6_address}
+                  </dd>
+                </div>
                 <div>
                   <dt class="inline text-base-content/60">VMs using it:</dt>
                   <dd class="inline">
@@ -137,6 +152,26 @@ defmodule SvmmWeb.ResourceComponents do
                   </dd>
                 </div>
               </dl>
+              <div
+                :if={Map.get(net, :static_hosts, []) != []}
+                id={"#{@id}-#{net.name}-static-hosts"}
+                class="mt-2 text-xs"
+              >
+                <span class="text-base-content/60">Static DHCP entries:</span>
+                <span :for={h <- net.static_hosts} class="ml-2 font-mono">
+                  {h.name} {h.ip} {h.mac}
+                </span>
+              </div>
+              <div
+                :if={Map.get(net, :leases, []) != []}
+                id={"#{@id}-#{net.name}-leases"}
+                class="mt-2 text-xs"
+              >
+                <span class="text-base-content/60">DHCP leases ({length(net.leases)}):</span>
+                <span :for={l <- net.leases} class="ml-2 font-mono">
+                  {l.ip} {l.mac}{if l.hostname not in [nil, ""], do: " " <> l.hostname}
+                </span>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -1083,6 +1118,7 @@ defmodule SvmmWeb.ResourceComponents do
             <th class="px-4 py-2">Addresses</th>
             <th class="px-4 py-2">Port of</th>
             <th class="px-4 py-2">Driver</th>
+            <th class="px-4 py-2">Assignable</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-base-300">
@@ -1157,11 +1193,108 @@ defmodule SvmmWeb.ResourceComponents do
             <td class="px-4 py-2">
               <span class={if d.driver == "vfio-pci", do: "text-success"}>{blank(d.driver, "none")}</span>
             </td>
+            <td class="px-4 py-2" id={"#{@id}-#{dom_name(d.address)}-assignable"}>
+              <span :if={Map.get(d, :assignable) == true} class="text-success">yes</span>
+              <span :if={Map.get(d, :assignable) == false} class="text-warning">
+                no<span class="block text-xs text-base-content/60">{Map.get(d, :assignable_reason)}</span>
+              </span>
+              <span :if={Map.get(d, :assignable) == nil} class="text-base-content/50">unknown</span>
+            </td>
           </tr>
         </tbody>
       </table>
     </div>
     """
+  end
+
+  attr :id, :string, required: true
+
+  attr :topology, :map,
+    required: true,
+    doc: "`HostResources` `topology`: CPU, NUMA cells, huge pages"
+
+  @doc "CPU layout, memory, NUMA cells and huge pages of a host."
+  def host_topology(assigns) do
+    ~H"""
+    <div id={@id}>
+      <dl class="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+        <div id={"#{@id}-cpu"}>
+          <dt class="inline text-base-content/60">CPU:</dt>
+          <dd class="inline">
+            {@topology.sockets} socket(s) &times; {@topology.cores_per_socket} core(s) &times; {@topology.threads_per_core} thread(s)
+            <span :if={@topology.cpu_mhz > 0} class="text-base-content/60">
+              at {@topology.cpu_mhz} MHz
+            </span>
+          </dd>
+        </div>
+        <div id={"#{@id}-memory"}>
+          <dt class="inline text-base-content/60">Memory:</dt>
+          <dd class="inline">{Format.bytes(@topology.memory_bytes)}</dd>
+        </div>
+        <div :if={@topology.hugepages != []} id={"#{@id}-hugepages"}>
+          <dt class="inline text-base-content/60">Huge pages:</dt>
+          <dd class="inline">{hugepages_text(@topology.hugepages)}</dd>
+        </div>
+      </dl>
+      <div
+        :if={@topology.numa_cells != []}
+        class="mt-3 overflow-x-auto rounded-xl border border-base-300"
+      >
+        <table class="w-full text-sm" id={"#{@id}-numa"}>
+          <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+            <tr>
+              <th class="px-4 py-2">NUMA cell</th>
+              <th class="px-4 py-2">CPUs</th>
+              <th class="px-4 py-2 text-right">Memory</th>
+              <th class="px-4 py-2 text-right">Free</th>
+              <th class="px-4 py-2">Huge pages</th>
+              <th class="px-4 py-2">Distances</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-base-300">
+            <tr :for={cell <- @topology.numa_cells} id={"#{@id}-cell-#{cell.id}"}>
+              <td class="px-4 py-2">{cell.id}</td>
+              <td class="px-4 py-2 font-mono text-xs">{cpu_ranges(cell.cpus)}</td>
+              <td class="px-4 py-2 text-right tabular-nums">{Format.bytes(cell.memory_bytes)}</td>
+              <td class="px-4 py-2 text-right tabular-nums">{Format.bytes(cell.free_bytes)}</td>
+              <td class="px-4 py-2 text-xs">{hugepages_text(cell.hugepages)}</td>
+              <td class="px-4 py-2 font-mono text-xs">{Enum.join(cell.distances, " ")}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    """
+  end
+
+  # "2 MiB: 10 of 64 free, 1 GiB: 2 of 4 free"
+  defp hugepages_text([]), do: "-"
+
+  defp hugepages_text(pages) do
+    Enum.map_join(pages, ", ", fn p ->
+      "#{Format.bytes(p.size_kib * 1024)}: #{p.free} of #{p.total} free"
+    end)
+  end
+
+  # [0, 1, 2, 3, 8] -> "0-3, 8"
+  defp cpu_ranges([]), do: "-"
+
+  defp cpu_ranges(cpus) do
+    cpus
+    |> Enum.sort()
+    |> Enum.chunk_while(
+      nil,
+      fn
+        n, nil -> {:cont, {n, n}}
+        n, {from, to} when n == to + 1 -> {:cont, {from, n}}
+        n, range -> {:cont, range, {n, n}}
+      end,
+      fn range -> {:cont, range, nil} end
+    )
+    |> Enum.map_join(", ", fn
+      {a, a} -> Integer.to_string(a)
+      {a, b} -> "#{a}-#{b}"
+    end)
   end
 
   defp edit_type(%{type: type}) when type in ["network", "bridge", "user"], do: type

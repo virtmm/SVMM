@@ -654,6 +654,34 @@ defmodule SvmmWeb.VmLive.Show do
     end
   end
 
+  defp live_xml(vm), do: Map.get(vm, :live_xml) || vm.xml
+
+  # Settings read from the XML, what a restart will change, and the snapshots of the VM.
+  defp assign_settings(socket, vm, agent_id) do
+    rows =
+      case Svmm.VmSettings.parse(live_xml(vm)) do
+        {:ok, settings} -> Svmm.VmSettings.rows(settings)
+        _ -> []
+      end
+
+    socket
+    |> assign(:settings_rows, rows)
+    |> assign(:pending_changes, Svmm.VmSettings.pending(live_xml(vm), Map.get(vm, :inactive_xml)))
+    |> assign(:snapshots, Svmm.Agents.VmSnapshots.get(agent_id, vm.uuid))
+  end
+
+  # What the agent said about a flag; nil is "the agent did not say".
+  defp tri_state(true), do: "starts with the host"
+  defp tri_state(false), do: "off"
+  defp tri_state(nil), do: "unknown"
+
+  defp persistence_text(true), do: "persistent"
+  defp persistence_text(false), do: "transient (gone when it stops)"
+  defp persistence_text(nil), do: "unknown"
+
+  defp blank_text(value) when value in [nil, ""], do: "-"
+  defp blank_text(value), do: value
+
   defp load(socket) do
     now = DateTime.utc_now()
 
@@ -668,6 +696,7 @@ defmodule SvmmWeb.VmLive.Show do
         |> assign(:vm, vm)
         |> assign(:removed?, false)
         |> assign(:devices, devices(vm.xml))
+        |> assign_settings(vm, socket.assigns.agent_id)
         |> assign(
           :addresses,
           Svmm.Agents.VmAddresses.get(socket.assigns.agent_id, socket.assigns.uuid, now)
@@ -852,6 +881,14 @@ defmodule SvmmWeb.VmLive.Show do
           <dt class="text-xs text-base-content/60">Cluster</dt>
           <dd>{@vm.cluster_name}</dd>
         </div>
+        <div id="vm-autostart" class="bg-base-100 px-4 py-3">
+          <dt class="text-xs text-base-content/60">Autostart</dt>
+          <dd>{tri_state(Map.get(@vm, :autostart))}</dd>
+        </div>
+        <div id="vm-persistent" class="bg-base-100 px-4 py-3">
+          <dt class="text-xs text-base-content/60">Definition</dt>
+          <dd>{persistence_text(Map.get(@vm, :persistent))}</dd>
+        </div>
         <div id="vm-origin" class="bg-base-100 px-4 py-3">
           <dt class="text-xs text-base-content/60">Origin</dt>
           <dd>
@@ -1026,6 +1063,88 @@ defmodule SvmmWeb.VmLive.Show do
             }
           }
         </script>
+      </section>
+
+      <section class="mt-8" aria-labelledby="settings-title">
+        <h2
+          id="settings-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Settings
+        </h2>
+        <div
+          :if={@pending_changes != []}
+          id="pending-changes"
+          class="mb-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+        >
+          <p class="font-medium">Changes pending until the VM restarts</p>
+          <ul class="mt-1 list-disc pl-5 text-xs">
+            <li :for={d <- @pending_changes} id={"pending-#{d.key}"}>
+              {d.label}: {blank_text(d.live)} now, {blank_text(d.saved)} after the restart
+            </li>
+          </ul>
+        </div>
+        <p :if={@settings_rows == []} id="settings-empty" class="text-sm text-base-content/60">
+          The definition of this VM could not be read.
+        </p>
+        <div
+          :if={@settings_rows != []}
+          class="overflow-x-auto rounded-xl border border-base-300"
+        >
+          <table class="w-full text-sm" id="vm-settings">
+            <tbody class="divide-y divide-base-300">
+              <tr :for={{key, label, value} <- @settings_rows} id={"setting-#{key}"}>
+                <th class="w-1/3 px-4 py-2 text-left font-normal text-base-content/60">{label}</th>
+                <td class="px-4 py-2">{blank_text(value)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="mt-8" aria-labelledby="snapshots-title">
+        <h2
+          id="snapshots-title"
+          class="mb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60"
+        >
+          Snapshots (<span id="snapshots-count">{length(@snapshots)}</span>)
+        </h2>
+        <.empty_state :if={@snapshots == []} id="snapshots-empty" message="No snapshots." />
+        <div :if={@snapshots != []} class="overflow-x-auto rounded-xl border border-base-300">
+          <table class="w-full text-sm" id="vm-snapshots">
+            <thead class="bg-base-200/60 text-left text-xs uppercase text-base-content/60">
+              <tr>
+                <th class="px-4 py-2">Name</th>
+                <th class="px-4 py-2">Parent</th>
+                <th class="px-4 py-2">State</th>
+                <th class="px-4 py-2">Kind</th>
+                <th class="px-4 py-2">Created</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-base-300">
+              <tr :for={s <- @snapshots} id={"snapshot-#{s.name}"}>
+                <td class="px-4 py-2 font-medium">
+                  {s.name}
+                  <span
+                    :if={s.current}
+                    class="ml-1 rounded-full bg-success/15 px-2 py-0.5 text-xs text-success"
+                  >
+                    current
+                  </span>
+                  <span :if={s.description != ""} class="block text-xs text-base-content/60">
+                    {s.description}
+                  </span>
+                </td>
+                <td class="px-4 py-2">{blank_text(s.parent)}</td>
+                <td class="px-4 py-2">{blank_text(s.state)}{if s.memory, do: " (with memory)"}</td>
+                <td class="px-4 py-2">{blank_text(s.kind)}</td>
+                <td class="px-4 py-2">
+                  {if s.created_at, do: Format.ago(s.created_at, @now), else: "-"}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section class="mt-8" aria-labelledby="devices-title">

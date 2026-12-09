@@ -32,6 +32,20 @@ defmodule Svmm.Agents.Registry do
     GenServer.cast(server, {:mark_offline, agent_id, reason, DateTime.utc_now()})
   end
 
+  @doc """
+  Records that the agent announced it is leaving (`Svmm.Agents.Ingress`, `:goodbye`): `goodbye` on
+  the agent says why and for how long. It stays through the disconnect, and the next heartbeat or
+  registration clears it (`clear_goodbye/3`).
+  """
+  @spec put_goodbye(String.t(), map(), DateTime.t(), GenServer.server()) :: :ok
+  def put_goodbye(agent_id, goodbye, %DateTime{} = at, server \\ @name) do
+    GenServer.cast(server, {:goodbye, agent_id, Map.put(goodbye, :at, at)})
+  end
+
+  @spec clear_goodbye(String.t(), GenServer.server()) :: :ok
+  def clear_goodbye(agent_id, server \\ @name),
+    do: GenServer.cast(server, {:clear_goodbye, agent_id})
+
   @spec get_agent(String.t(), GenServer.server()) :: map() | nil
   def get_agent(agent_id, server \\ @name) do
     GenServer.call(server, {:get_agent, agent_id})
@@ -83,6 +97,30 @@ defmodule Svmm.Agents.Registry do
       |> Map.update(:metadata, payload, &Map.merge(&1, payload))
 
     {:noreply, %{state | agents: Map.put(state.agents, agent_id, updated)}}
+  end
+
+  @impl true
+  def handle_cast({:goodbye, agent_id, goodbye}, state) do
+    case Map.get(state.agents, agent_id) do
+      nil ->
+        {:noreply, state}
+
+      agent ->
+        {:noreply,
+         %{state | agents: Map.put(state.agents, agent_id, Map.put(agent, :goodbye, goodbye))}}
+    end
+  end
+
+  @impl true
+  def handle_cast({:clear_goodbye, agent_id}, state) do
+    case Map.get(state.agents, agent_id) do
+      nil ->
+        {:noreply, state}
+
+      agent ->
+        {:noreply,
+         %{state | agents: Map.put(state.agents, agent_id, Map.delete(agent, :goodbye))}}
+    end
   end
 
   @impl true
