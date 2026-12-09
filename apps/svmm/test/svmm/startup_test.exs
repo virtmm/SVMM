@@ -35,3 +35,31 @@ defmodule Svmm.StartupTest do
     assert text(%{}) =~ "Configuration:"
   end
 end
+
+defmodule Svmm.StartupWebTest do
+  use ExUnit.Case, async: false
+
+  alias Svmm.Startup
+
+  setup do
+    previous = Application.get_env(:svmm_web, :web_tls)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:svmm_web, :web_tls, previous),
+        else: Application.delete_env(:svmm_web, :web_tls)
+    end)
+  end
+
+  defp web_lines(mode) do
+    Application.put_env(:svmm_web, :web_tls, mode: mode)
+    %{"NODE_ROLE" => "primary"} |> Startup.summary() |> Enum.join("\n")
+  end
+
+  test "says how the web UI is served" do
+    assert web_lines(:off) =~ "no TLS (WEB_TLS=false)"
+    assert web_lines(:proxy) =~ "TLS proxy in front"
+    assert web_lines(:on) =~ "HTTPS (web/API):"
+    assert web_lines(:on) =~ "HTTP (redirect):"
+  end
+end

@@ -77,11 +77,63 @@ if config_env() == :prod do
     setting.("PHX_HOST", nil) || setting.("DNS_CLUSTER_QUERY", nil) || setting.("SERVER_IP", nil) ||
       "localhost"
 
-  config :svmm_web, SvmmWeb.Endpoint,
-    url: [host: host],
-    # TODO: look at notes to force HTTPS.
-    # The bind address comes from LISTEN_IP (see the top of this file).
-    secret_key_base: secret_key_base
+  config :svmm_web, SvmmWeb.Endpoint, url: [host: host], secret_key_base: secret_key_base
+
+  # HTTPS of the web UI and the API (WEB_TLS):
+  #
+  #   true   (default) the server has its own HTTPS listener on HTTPS_PORT (4443) and redirects
+  #          plain HTTP on PORT (4000) to it. Needs the certificate and key: WEB_TLS_CERT and
+  #          WEB_TLS_KEY, by default the same files as the agent channel (GRPC_TLS_CERT/KEY).
+  #   proxy  plain HTTP behind a reverse proxy that ends TLS and sets X-Forwarded-Proto.
+  #   false  plain HTTP, nothing redirected. For trying it out; never for a real installation.
+  #
+  # The redirect itself is SvmmWeb.Plugs.ForceHTTPS, which reads this at start.
+  web_tls =
+    case setting.("WEB_TLS", "true") |> String.trim() |> String.downcase() do
+      v when v in ["true", "on", "yes", "1"] -> :on
+      "proxy" -> :proxy
+      v when v in ["false", "off", "no", "0"] -> :off
+      other -> raise "WEB_TLS must be true, proxy or false, not #{inspect(other)}"
+    end
+
+  http_port = String.to_integer(setting.("PORT", "4000"))
+  https_port = String.to_integer(setting.("HTTPS_PORT", "4443"))
+
+  config :svmm_web, :web_tls, mode: web_tls, https_port: https_port
+
+  case web_tls do
+    :on ->
+      pki = "/etc/svmm/pki"
+      cert = setting.("WEB_TLS_CERT", setting.("GRPC_TLS_CERT", Path.join(pki, "server.crt")))
+      key = setting.("WEB_TLS_KEY", setting.("GRPC_TLS_KEY", Path.join(pki, "server.key")))
+
+      # A replica has no web server, so only a primary needs the files.
+      unreadable = Enum.reject([cert: cert, key: key], fn {_, path} -> File.regular?(path) end)
+
+      if setting.("NODE_ROLE", "primary") != "replica" and unreadable != [] do
+        raise """
+        the web UI needs TLS but these files cannot be read: #{Enum.map_join(unreadable, ", ", fn {n, p} -> "#{n} (#{p})" end)}.
+        Set WEB_TLS_CERT and WEB_TLS_KEY, or WEB_TLS=proxy behind a TLS proxy, or WEB_TLS=false
+        to run without TLS (trying it out only).
+        """
+      end
+
+      config :svmm_web, SvmmWeb.Endpoint,
+        url: [host: host, scheme: "https", port: https_port],
+        https: [
+          ip: listen_ip,
+          port: https_port,
+          cipher_suite: :strong,
+          certfile: cert,
+          keyfile: key
+        ]
+
+    :proxy ->
+      config :svmm_web, SvmmWeb.Endpoint, url: [host: host, scheme: "https", port: 443]
+
+    :off ->
+      config :svmm_web, SvmmWeb.Endpoint, url: [host: host, scheme: "http", port: http_port]
+  end
 
   # The same secret encrypts the BMC passwords of the fencing settings.
   config :svmm, secret_key_base: secret_key_base
@@ -98,38 +150,6 @@ if config_env() == :prod do
   #
   # Then you can assemble a release by calling `mix release`.
   # See `mix help release` for more information.
-
-  # ## SSL Support
-  #
-  # To get SSL working, you will need to add the `https` key
-  # to your endpoint configuration:
-  #
-  #     config :svmm_web, SvmmWeb.Endpoint,
-  #       https: [
-  #         ...,
-  #         port: 443,
-  #         cipher_suite: :strong,
-  #         keyfile: System.get_env("SOME_APP_SSL_KEY_PATH"),
-  #         certfile: System.get_env("SOME_APP_SSL_CERT_PATH")
-  #       ]
-  #
-  # The `cipher_suite` is set to `:strong` to support only the
-  # latest and more secure SSL ciphers. This means old browsers
-  # and clients may not be supported. You can set it to
-  # `:compatible` for wider support.
-  #
-  # `:keyfile` and `:certfile` expect an absolute path to the key
-  # and cert in disk or a relative path inside priv, for example
-  # "priv/ssl/server.key". For all supported SSL configuration
-  # options, see https://plug.hexdocs.pm/Plug.SSL.html#configure/1
-  #
-  # We also recommend setting `force_ssl` in your config/prod.exs,
-  # ensuring no data is ever sent via http, always redirecting to https:
-  #
-  #     config :svmm_web, SvmmWeb.Endpoint,
-  #       force_ssl: [hsts: true]
-  #
-  # Check `Plug.SSL` for all available options in `force_ssl`.
 
   config :svmm, :dns_cluster_query, setting.("DNS_CLUSTER_QUERY", nil)
 

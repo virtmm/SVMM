@@ -104,9 +104,15 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 6. Clustering & High Availability (Primary / Replica)
 
+- [ ] Fencing key apart from `secret_key_base` (`FENCING_KEY`, not on the replicas; migration of stored passwords; "cannot decrypt" state instead of a crash), architecture §10.4 step 1
+- [ ] Allowlist of replica nodes on the primary (`REPLICA_NODES`), disconnect and audit others (§10.4 step 2)
+- [ ] TLS with client certificates for Erlang distribution, node certificates from the private CA, so the cookie alone cannot join a node (§10.4 step 3; this is the "TLS configuration for primary / replica communication" below)
+- [ ] Approval of a new replica in the UI before it receives data (§10.4 step 4, needs the TLS step)
+- [x] Document what a replica can read and the cookie as root credential (wiki, Primary and replicas)
 - [ ] TLS configuration for primary / replica communication
 - [ ] Primary / Replica state synchronization & catch-up protocol
-- [ ] Floating IP configuration for server failover
+- [ ] Floating IP configuration for server failover (`FLOATING_IP`; active/passive, moved by the operator as part of promotion, §10.1). Open: does Erlang accept `primary@<VIP>` as a node name before the node holds the VIP (lab test); `scripts/PROMOTE.sh` (fence, drop the VIP on the old node, add it with a gratuitous ARP, start as primary); wiki section
+- [ ] *(Only with the 3-node cluster, §10.2)* Automatic migration of the primary and the floating IP; not for active/passive
 - [ ] Test primary / replica failover (TLS + floating IP verification)
 
 ### Desired state and workload placement (design in SVMM_ARCHITECTURE.md §23)
@@ -143,6 +149,8 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 7. Security, Users & Access Control
 
+- [x] HTTPS of the web UI served by the server itself (`WEB_TLS=true|proxy|false`, `HTTPS_PORT`, `WEB_TLS_CERT`/`KEY`); plain HTTP redirects to it; documented with the way to run without TLS (architecture §21.23)
+  - [ ] Reload the web certificate without a restart; ACME
 - [~] mTLS for the server / agent gRPC channel (architecture §22.6, §21.17); works with hand-made certificates (`scripts/dev-pki.sh`)
   - [x] `svmm_grpc`: require and verify client certificates; bind the CloudEvent `source` to the certificate identity
   - [x] Agent: client certificate, CA pinning, TLS 1.3 minimum

@@ -9,17 +9,8 @@ config :svmm_web, SvmmWeb.Endpoint,
   url: [host: "example.com", port: 80],
   cache_static_manifest: "priv/static/cache_manifest.json"
 
-# Force using SSL in production. This also sets the "strict-security-transport" header,
-# known as HSTS. If you have a health check endpoint, you may want to exclude it below.
-# Note `:force_ssl` is required to be set at compile-time.
-config :svmm_web, SvmmWeb.Endpoint,
-  force_ssl: [
-    rewrite_on: [:x_forwarded_proto],
-    exclude: [
-      # paths: ["/health"],
-      hosts: ["localhost", "127.0.0.1"]
-    ]
-  ]
+# HTTPS is decided at start, not at compile time: `SvmmWeb.Plugs.ForceHTTPS` reads `WEB_TLS`
+# (config/runtime.exs), so one release can serve HTTPS itself, sit behind a proxy, or run plain.
 
 # Do not print debug messages in production
 config :logger, level: :info

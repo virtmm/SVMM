@@ -195,11 +195,7 @@ config :svmm_web, SvmmWeb.Endpoint,
   url: [host: "example.com", port: 80],
   cache_static_manifest: "priv/static/cache_manifest.json"
 
-config :svmm_web, SvmmWeb.Endpoint,
-  force_ssl: [
-    rewrite_on: [:x_forwarded_proto],
-    exclude: [hosts: ["localhost", "127.0.0.1"]]
-  ]
+# No compile-time force_ssl: SvmmWeb.Plugs.ForceHTTPS reads WEB_TLS at start (section 21.23).
 
 config :logger, level: :info
 ```
@@ -670,6 +666,8 @@ SvmmGrpc.Supervisor (one_for_one)
 
 ### 10.1 Failover model: manual, by design
 
+**Decision (current scope): active/passive, always manual.** One active primary, passive replicas, and the operator moves the role. Nothing in this model moves the role or the floating IP by itself; only the 3-node cluster of §10.2 may do that, because only a quorum can tell a dead primary from an unreachable one. A VRRP tool such as keepalived may hold the floating IP only where the operator has already made that node the primary; it must not decide who the primary is.
+
 SVMM deliberately has **no automatic failover, quorum or leader election**. A customer runs one main server (primary) plus any number of replicas that hold a copy of the data. If the primary fails, the operator decides to promote a replica and starts it by hand with `NODE_ROLE=primary`.
 
 Consequences:
@@ -692,7 +690,7 @@ The "relinquish the lead on quorum loss" wording in the parent `ARCHITECTURE.md`
 The current model is one primary plus cold-standby replicas with manual promotion. A **3-node primary cluster** is planned for a later version and is **not designed yet**. This section records the intent so today's choices do not close the door.
 
 - Three EKV voting members (`cluster_size: 3`) instead of one voter plus observers, so the data survives the loss of one node and CAS has a real quorum.
-- Coordination (which node runs the active manager) can then use EKV/DurableServer CAS instead of operator judgement. Whether the manual flow stays available alongside it is undecided.
+- Coordination (which node runs the active manager) can then use EKV/DurableServer CAS instead of operator judgement. *Decision:* automatic migration is for the 3-node cluster only, where a quorum can tell a dead primary from an unreachable one. Whether the manual flow stays available next to it is still open.
 - Agent endpoint lists (see `docs/agent-spec.md` §4) would contain the cluster members.
 - Items that today assume a single primary and will need revisiting: the boot-time `verify_no_existing_primary/1` check, the primary record in EKV, `cluster_size` defaults, and the promotion runbook.
 - Today a primary started with `CLUSTER_SIZE=3` and no other members up fails at boot even with an empty data dir: `DurableServer.LifecycleManager` cannot write its node heartbeat without a quorum (`:heartbeat_deadline_exceeded`). This is expected until the 3-node design exists.
@@ -734,6 +732,20 @@ applies when a *running* node reconnects to a member that was gone longer than
 `tombstone_ttl`.
 
 ---
+
+### 10.4 Who may join, and what a replica holds (current state and plan)
+
+**Today.** A replica joins with the Erlang cookie alone. The primary has no allowlist and no approval step; every write reaches every connected node, and a copy of `EKV_DATA_DIR` is plain SQLite. Stored secrets: user passwords as PBKDF2-SHA256 (`pbkdf2-sha256$210000$salt$hash`), API tokens as a SHA-256 digest, BMC passwords as AES-256-GCM under a key derived from `secret_key_base`; nothing else is encrypted. The cookie also gives code execution on the primary, so it is the root credential of the installation. The runbook is in the wiki ("What a replica can read, and who can become one").
+
+**Planned, in this order** (none is implemented; keep new code from assuming that "any node with the cookie is trusted"):
+
+1. *Fencing key apart from `secret_key_base`* (`FENCING_KEY`, config `:svmm, :fencing_key`). `Svmm.Fencing.Secret` takes the key from there; a replica's `/etc/svmm.conf` does not hold it, the operator adds it to the primary configuration at promotion. Without it the server starts, fencing reports "cannot decrypt" (it must never crash the node or the host page), and an admin can re-enter the passwords. One-time migration: with both keys present, entries are decrypted with the old derived key and written again under the new one.
+2. *Allowlist of replicas*: `REPLICA_NODES=replica@10.0.0.2,...` on the primary; the primary disconnects every other node that joins distribution (`:net_kernel.monitor_nodes` plus `Node.disconnect/1`), and logs and audits the attempt. Node names are self-declared, so this stops mistakes, not an attacker with the cookie.
+3. *TLS for Erlang distribution with client certificates* (`-proto_dist inet_tls`, `-ssl_dist_optfile`), from the private CA of the agent channel (§21.17). The node name is the certificate's common name; a node without a certificate from the CA cannot join, so the cookie alone is no longer enough. Needs a node-certificate script next to `scripts/dev-pki.sh`, and release flags (`rel/` `vm.args`). This also gives revocation per node when combined with the allowlist.
+4. *Approval in the UI*: a pending replica (connected, certificate valid, not on the list) is shown to an admin who approves it, which adds it to the allowlist. Data must not flow before approval, which is only meaningful after step 3.
+
+Design constraints: promotion stays manual (§10.1); a replica must still be promotable with the data it has, so nothing in steps 1 to 4 may put data a promoted primary needs only on the old primary; a 3-node primary cluster (§10.2) will make every voting member a full member, so the allowlist must be a list of nodes, not "one primary and N observers".
+
 
 ## 11. Scripts (`scripts/`)
 
@@ -1976,6 +1988,18 @@ The server powers a host off, on or back on through the host's management contro
 * The settings are in EKV at `fencing/<host_uuid>`, never in the topology. The password is encrypted with AES-256-GCM under a key derived from `secret_key_base` (`Svmm.Fencing.Secret`; `config :svmm, :secret_key_base`), so changing the secret means entering the passwords again. The API never returns it; an empty password on update keeps the stored one.
 * BMC calls take seconds, so the page asks in an async task and shows the answer. Errors are told apart: not configured (409), controller refused or unreachable (502).
 * **Not done**: fencing as a step of the cluster-managed failover (§23.4) and of host drain, checking that the host really is off before a VM is started elsewhere, and BMC passwords in an external secret store.
+
+### 21.23 HTTPS of the web UI and the API
+
+The server serves HTTPS itself; a reverse proxy is optional. `WEB_TLS` (read in `config/runtime.exs`, not at compile time) selects:
+
+* `true` (production default): Bandit also listens with TLS on `HTTPS_PORT` (4443), with `WEB_TLS_CERT` and `WEB_TLS_KEY` (defaulting to the agent channel's `GRPC_TLS_CERT` and `GRPC_TLS_KEY`, so one certificate serves both). The plain listener on `PORT` (4000) only redirects, to the same host name the request used and the HTTPS port (`301` for GET and HEAD, `307` otherwise); HTTPS answers send HSTS (one year). The release refuses to start on a primary when the files cannot be read. A replica has no web server and needs none.
+* `proxy`: plain HTTP behind a TLS proxy, redirecting unless `X-Forwarded-Proto: https` (what `force_ssl` with `rewrite_on` did before).
+* `false`: no redirect, no HSTS. Development and tests are always this way unless configured.
+
+The redirect is `SvmmWeb.Plugs.ForceHTTPS`, the first plug of the endpoint, driven by `config :svmm_web, :web_tls, mode:, https_port:`. It trusts `X-Forwarded-Proto` only in `proxy` mode, so on the plain port of a `true` setup a client cannot claim HTTPS. `localhost` and `127.0.0.1` are exempt in every mode (health checks, local `curl`).
+
+Not done: reload of the certificate without a restart, ACME/Let's Encrypt, and a dedicated `WEB_HSTS` setting. A browser that saw HSTS for a name keeps using HTTPS for it (on any port) for a year, which matters when someone later switches to `WEB_TLS=false`; the wiki says how to clear it. `check_origin` of the sockets still compares the page's host with `PHX_HOST`, so the live pages need to be opened by that name.
 
 ### 21.17 Mutual TLS of the agent channel
 

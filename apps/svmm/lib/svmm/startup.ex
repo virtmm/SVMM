@@ -135,10 +135,28 @@ defmodule Svmm.Startup do
   defp http_lines(:replica), do: ["    HTTP (web/API):   not listening (replica)"]
 
   defp http_lines(:primary) do
-    http = :svmm_web |> Application.get_env(SvmmWeb.Endpoint, []) |> Keyword.get(:http, [])
+    endpoint = Application.get_env(:svmm_web, SvmmWeb.Endpoint, [])
+    http = Keyword.get(endpoint, :http, [])
     ip = http |> Keyword.get(:ip, {0, 0, 0, 0}) |> format_ip()
     port = Keyword.get(http, :port, 4000)
-    ["    HTTP (web/API):   #{ip}:#{port}"]
+    settings = Application.get_env(:svmm_web, :web_tls, [])
+
+    case Keyword.get(settings, :mode, :off) do
+      :on ->
+        https = Keyword.get(endpoint, :https, [])
+        https_port = Keyword.get(https, :port, 4443)
+
+        [
+          "    HTTPS (web/API):  #{ip}:#{https_port}",
+          "    HTTP (redirect):  #{ip}:#{port}, sends browsers to HTTPS"
+        ]
+
+      :proxy ->
+        ["    HTTP (web/API):   #{ip}:#{port}, for a TLS proxy in front (WEB_TLS=proxy)"]
+
+      :off ->
+        ["    HTTP (web/API):   #{ip}:#{port}, no TLS (WEB_TLS=false): trying it out only"]
+    end
   end
 
   defp format_ip(ip) when is_tuple(ip) do
