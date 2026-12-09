@@ -159,7 +159,11 @@ defmodule SvmmWeb.HostLive.Index do
                 <span :if={host.limited_visibility?} class="text-xs text-warning">
                   limited visibility
                 </span>
-                <details id={"#{dom_id}-connections"} class="mt-1 text-xs">
+                <details
+                  phx-mounted={JS.ignore_attributes(["open"])}
+                  id={"#{dom_id}-connections"}
+                  class="mt-1 text-xs"
+                >
                   <summary class="cursor-pointer text-base-content/60 hover:underline">
                     {length(host.connections)} {if length(host.connections) == 1,
                       do: "connection",

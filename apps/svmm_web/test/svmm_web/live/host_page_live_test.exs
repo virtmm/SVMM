@@ -114,6 +114,11 @@ defmodule SvmmWeb.HostPageLiveTest do
     setup_host(ctx, :running)
     {:ok, view, _} = live(conn, ~p"/hosts/#{ctx.host}")
 
+    # The page re-renders on every heartbeat; without this a card the user opened closes again.
+    for card <- ~w(networks-card pools-card host-interfaces-card devices-card) do
+      assert has_element?(view, "##{card}[phx-mounted]"), card
+    end
+
     assert has_element?(view, "#networks-card #networks-count", "1")
     assert has_element?(view, "#pools-card #pools-count", "1")
     refute has_element?(view, "#networks-card[open]")

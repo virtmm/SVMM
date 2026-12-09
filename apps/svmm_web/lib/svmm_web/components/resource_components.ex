@@ -214,7 +214,11 @@ defmodule SvmmWeb.ResourceComponents do
   @doc "The form that defines a virtual network; it sends a \"create_network\" event."
   def network_form(assigns) do
     ~H"""
-    <details id={@id} class="mt-3 rounded-xl border border-base-300 p-3">
+    <details
+      phx-mounted={JS.ignore_attributes(["open"])}
+      id={@id}
+      class="mt-3 rounded-xl border border-base-300 p-3"
+    >
       <summary class="cursor-pointer text-sm font-medium">Create a network</summary>
       <.form
         for={@form}
@@ -303,7 +307,11 @@ defmodule SvmmWeb.ResourceComponents do
   @doc "The form that defines a storage pool (directory or NFS); it sends a \"create_pool\" event."
   def pool_form(assigns) do
     ~H"""
-    <details id={@id} class="mt-3 rounded-xl border border-base-300 p-3">
+    <details
+      phx-mounted={JS.ignore_attributes(["open"])}
+      id={@id}
+      class="mt-3 rounded-xl border border-base-300 p-3"
+    >
       <summary class="cursor-pointer text-sm font-medium">Create a storage pool</summary>
       <.form
         for={@form}
@@ -702,6 +710,7 @@ defmodule SvmmWeb.ResourceComponents do
                 </table>
                 <details
                   :if={report}
+                  phx-mounted={JS.ignore_attributes(["open"])}
                   id={"#{@id}-#{pool.name}-volume-new"}
                   class="mt-3 rounded-lg border border-base-300 p-2"
                 >
@@ -916,6 +925,7 @@ defmodule SvmmWeb.ResourceComponents do
     </div>
     <details
       :if={@manage and @add_form}
+      phx-mounted={JS.ignore_attributes(["open"])}
       id={"#{@id}-add"}
       class="mt-3 rounded-xl border border-base-300 p-3"
     >

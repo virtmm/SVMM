@@ -197,7 +197,11 @@ defmodule SvmmWeb.UserLive.Index do
         subtitle="Who may log in, what they may do and which clusters they see."
       />
 
-      <details id="user-help" class="mb-6 rounded-xl border border-base-300 p-3 text-sm">
+      <details
+        phx-mounted={JS.ignore_attributes(["open"])}
+        id="user-help"
+        class="mb-6 rounded-xl border border-base-300 p-3 text-sm"
+      >
         <summary class="cursor-pointer font-medium">What the roles mean</summary>
         <ul class="mt-2 list-disc pl-5 text-base-content/70">
           <li><strong>viewer</strong>: sees the VMs of their clusters and opens their console.</li>
@@ -211,6 +215,7 @@ defmodule SvmmWeb.UserLive.Index do
       </details>
 
       <details
+        phx-mounted={JS.ignore_attributes(["open"])}
         id="user-create"
         class="mb-6 rounded-xl border border-base-300 p-3"
         open={@error != nil}

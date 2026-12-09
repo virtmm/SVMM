@@ -5,6 +5,8 @@ defmodule SvmmWeb.FencingComponents do
   """
   use Phoenix.Component
 
+  alias Phoenix.LiveView.JS
+
   attr :id, :string, default: "fencing"
   attr :settings, :any, required: true, doc: "`Svmm.Fencing.get/1`, or nil"
   attr :form, :any, required: true, doc: "a `to_form/2` named `fencing`"
@@ -13,7 +15,12 @@ defmodule SvmmWeb.FencingComponents do
 
   def fencing_panel(assigns) do
     ~H"""
-    <details id={@id} class="mt-8 rounded-xl border border-base-300 p-4" open={@settings == nil}>
+    <details
+      phx-mounted={JS.ignore_attributes(["open"])}
+      id={@id}
+      class="mt-8 rounded-xl border border-base-300 p-4"
+      open={@settings == nil}
+    >
       <summary class="cursor-pointer text-sm font-semibold uppercase tracking-wide text-base-content/60">
         Fencing (power control through the BMC)
       </summary>

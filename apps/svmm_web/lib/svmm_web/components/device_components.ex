@@ -146,7 +146,11 @@ defmodule SvmmWeb.DeviceComponents do
   @doc "The form that adds a disk: from a pool volume, an image path or a new image."
   def disk_add(assigns) do
     ~H"""
-    <details id={@id} class="mt-3 rounded-xl border border-base-300 p-3">
+    <details
+      phx-mounted={JS.ignore_attributes(["open"])}
+      id={@id}
+      class="mt-3 rounded-xl border border-base-300 p-3"
+    >
       <summary class="cursor-pointer text-sm font-medium">Add a disk</summary>
       <.form
         for={to_form(%{}, as: :disk)}
@@ -236,7 +240,12 @@ defmodule SvmmWeb.DeviceComponents do
         </tbody>
       </table>
     </div>
-    <details :if={@manage} id={"#{@id}-add"} class="mt-3 rounded-xl border border-base-300 p-3">
+    <details
+      :if={@manage}
+      phx-mounted={JS.ignore_attributes(["open"])}
+      id={"#{@id}-add"}
+      class="mt-3 rounded-xl border border-base-300 p-3"
+    >
       <summary class="cursor-pointer text-sm font-medium">Share a directory</summary>
       <.form
         for={to_form(%{}, as: :share)}

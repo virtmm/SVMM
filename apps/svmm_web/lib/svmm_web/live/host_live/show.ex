@@ -798,7 +798,11 @@ defmodule SvmmWeb.HostLive.Show do
         result={@fencing_result}
       />
 
-      <details id="technical-details" class="mt-8 rounded-xl border border-base-300 p-4">
+      <details
+        phx-mounted={JS.ignore_attributes(["open"])}
+        id="technical-details"
+        class="mt-8 rounded-xl border border-base-300 p-4"
+      >
         <summary class="cursor-pointer text-sm font-semibold">
           Capabilities and what VMs can use here
         </summary>
@@ -947,7 +951,11 @@ defmodule SvmmWeb.HostLive.Show do
       </details>
 
       <div class="mt-8 grid gap-4 lg:grid-cols-2">
-        <details id="networks-card" class="rounded-xl border border-base-300 p-4 lg:col-span-1">
+        <details
+          phx-mounted={JS.ignore_attributes(["open"])}
+          id="networks-card"
+          class="rounded-xl border border-base-300 p-4 lg:col-span-1"
+        >
           <summary class="cursor-pointer text-sm font-semibold">
             <span id="networks-count">{reporting_count(@host, :networks)}</span>
             {if reporting_count(@host, :networks) == 1, do: "network", else: "networks"}
@@ -984,7 +992,11 @@ defmodule SvmmWeb.HostLive.Show do
           </p>
         </details>
 
-        <details id="pools-card" class="rounded-xl border border-base-300 p-4 lg:col-span-1">
+        <details
+          phx-mounted={JS.ignore_attributes(["open"])}
+          id="pools-card"
+          class="rounded-xl border border-base-300 p-4 lg:col-span-1"
+        >
           <summary class="cursor-pointer text-sm font-semibold">
             <span id="pools-count">{reporting_count(@host, :pools)}</span>
             {if reporting_count(@host, :pools) == 1, do: "storage pool", else: "storage pools"}
@@ -1019,6 +1031,7 @@ defmodule SvmmWeb.HostLive.Show do
         </details>
 
         <details
+          phx-mounted={JS.ignore_attributes(["open"])}
           id="host-interfaces-card"
           class="rounded-xl border border-base-300 p-4 lg:col-span-2"
         >
@@ -1034,7 +1047,11 @@ defmodule SvmmWeb.HostLive.Show do
           </div>
         </details>
 
-        <details id="devices-card" class="rounded-xl border border-base-300 p-4 lg:col-span-2">
+        <details
+          phx-mounted={JS.ignore_attributes(["open"])}
+          id="devices-card"
+          class="rounded-xl border border-base-300 p-4 lg:col-span-2"
+        >
           <summary class="cursor-pointer text-sm font-semibold">
             <span id="devices-count">{length(host_report(@host, :devices))}</span>
             PCI {if length(host_report(@host, :devices)) == 1, do: "device", else: "devices"}
