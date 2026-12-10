@@ -78,6 +78,10 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [~] Disk options in the add/edit form: bus, cache, discard (TRIM), io mode, read-only and shareable are done; controller model and iothread are not; offer only what the host reports (`disk_devices`, `disk_models`, `disk_bus_types`)
 - [x] Volumes: create (`raw`, `qcow2`, backing file), resize (online with `virDomainBlockResize`), clone, convert format; the forms offer only the host's `image_formats` (qcow2 and raw), and the UI and REST refuse another one
 - [ ] Upload an ISO or image to a pool, and download one from a URL on the host
+  - Design (2026-12-10): the file goes browser, server, agent through a `Transfer` tunnel like `ConsoleTunnel` (nothing stored on the server, so it need not run on a compute node), written with `virStorageVolUpload`; download from a URL first; only file pools (`dir`, `fs`, `netfs`) take files; `qemu-img info` check, no qcow2 with a backing file; needs proto v0.3.0 (also NFS owner/group/mode in `create_pool`)
+  - [ ] Default volume format by pool type (raw for LVM and iSCSI), timeouts on pool operations so a hung NFS mount cannot block the agent
+  - [ ] iSCSI pools (`create_pool` type, block disks, exclusive use of a LUN); test NFS and iSCSI on real storage
+  - [x] Shared storage safety: `Svmm.Storage` finds the VMs of other hosts that use a volume on a shared pool (same type and source); the scheduler refuses deleting it or attaching a writable disk next to another user (UI and REST); `zfs` is no longer counted as shared
 - [x] **Cluster storage check** (same page; pools identical on every host, inactive, nearly full): a pool that should be shared (NFS, iSCSI, Ceph) is defined the same on every host of the cluster (name, source, target, mounted, free space), so a VM can migrate; flag a pool that differs or is nearly full
 - [x] Cluster networks and storage views: `/clusters/:id` lists every network and pool of the cluster with what each host has (`Svmm.ClusterResources`, REST `GET /clusters/:id/resources`)
 - [~] Pool capacity alerts (host page and cluster checks) and over-commit warning for thin images (volumes already listed add up to more than the pool; a pool nobody opened is not judged); per-VM disk I/O in the usage report is not done
@@ -138,16 +142,16 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Host identity for placement: CPU generation (`HostHardware.cpu_generation`), OS release (`OperatingSystem.id`, `version_id`) and the active TuneD profile (`HostCapabilities.tuned_profile`) are reported and shown on the host page
 - [ ] Use them: refuse a live migration to an older CPU generation, and gate the SAP profile on a TuneD profile such as `sap-hana` or `virtual-host`
 - [ ] Capability gates: IOMMU enabled, VFIO available, huge pages configured; none of passthrough or privileged pinning on session-only hosts
-- [ ] VM spec and XML builder: CPU pinning (`vcpupin`, `emulatorpin`, `iothreadpin`), vCPU topology, NUMA, huge pages, `host-passthrough`
+- [~] VM spec and XML builder: CPU pinning (`vcpupin`, `emulatorpin`, `iothreadpin`), vCPU topology, NUMA (guest cells, strict binding to host nodes), huge pages (2 MiB, 1 GiB), locked memory, no balloon, cache passthrough: done in the agent (`internal/domainxml/tuning.go`, `VmSpec.Tuning` in the proto, checked against the host topology and refused on session connections; XML validated against libvirt's schema). `host-passthrough` was already the KVM default. Not done: the server, REST and create form do not pass `tuning` yet; proto release v0.3.0 to cut
 - [ ] VM spec and XML builder: PCI and GPU passthrough (`hostdev`, VFIO, SR-IOV), IOMMU group aware; by PCI address when pinned, by device class and count when cluster-managed
 - [ ] Exclusive CPU and device accounting in the scheduler; CPU pinning and NUMA force a pinned workload (SAP), passthrough works in both modes but excludes the VM from live migration
 - [ ] UI: pinning and passthrough in Create VM; held CPUs and devices on the VM and host pages
 - [ ] SAP host monitoring with `vhostmd` (mandatory for SAP). SAP's rule for the libvirt XML: the domain XML builder must configure a communication channel into the guest, preferably a **virtio-serial UNIX channel** (`<channel type='unix'><target type='virtio' name='org.github.vhostmd.1'/></channel>`), or else a **read-only shared-memory virtual disk**
-  - [ ] Domain XML builder (`internal/domainxml`): VM spec option "vhostmd metrics" that adds the virtio-serial unix channel named `org.github.vhostmd.1` (libvirt chooses the socket path); the read-only shared-memory disk as the alternative, chosen only when the channel cannot be used
+  - [x] Domain XML builder: `VmSpec.Tuning.vhostmd` adds the virtio-serial unix channel `org.github.vhostmd.1` (libvirt chooses the socket path); `domainxml.HasVhostmd` tells whether a definition has it. The read-only shared-memory disk alternative is not built
   - [ ] Agent reports whether `vhostmd` is installed and running (an entry in the host's available tools, and a capability gate)
   - [ ] A VM that asks for it is not placed on a host without a running `vhostmd`; the VM page shows the channel is attached
   - [ ] `define_vm` with raw XML: tell the operator when an SAP workload's XML lacks the channel or the disk
-  - [ ] SVMM does not install or configure `vhostmd`; document the host setup
+  - [x] SVMM does not install or configure `vhostmd`; the host setup, the operating systems that have it and the traps (virtio transport off by default, `channel_path` differs by libvirt version) are documented in the wiki page SAP-workloads
 - [ ] A "SAP" VM profile that sets what SAP needs in one choice: pinned workload, CPU pinning and NUMA, huge pages, `host-passthrough`, vhostmd metrics (shown only on hosts that can do all of it)
 - [ ] Hide, not disable, options a host cannot do (UEFI and PXE are shown disabled today); offer them under "Automatic" only if a host of the cluster can
 - [ ] PXE by network attachment, not connection type: attach a VM to a host bridge (agent reports bridges, `qemu-bridge-helper` and iPXE ROMs), network first in boot order; gate PXE on that
@@ -193,12 +197,13 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
 ## 10. CI & Release
 
-CI fails on every commit in `svmm-agent` and `svmm-proto` (causes found by reading the workflows; confirm with the logs).
+CI runs on all three repos (2026-12-10). Actions are on the current majors (checkout v7, setup-go v7, cache v6).
 
 - [x] Tagged `svmm-proto` v0.1.0 and pinned the agent (`go.mod`) and the server (`apps/svmm_grpc/mix.exs`) to it; next tags are cut when the contract changes. (Original note: tag `svmm-proto` (for example `v0.1.0`, after pushing the commits with the new events) and pin both consumers to it: in `svmm-agent` run `go mod edit -dropreplace github.com/virtmm/svmm-proto` and `go get github.com/virtmm/svmm-proto@v0.1.0`; in `apps/svmm_grpc/mix.exs` replace the `path:` dependency with the git tag. The `replace => ../svmm-proto` line fails in CI because only one repo is checked out. Local development of both side by side then uses an uncommitted `go.work`
-- [ ] `svmm-agent` workflow: install `libvirt-dev` and `pkg-config` before `make lint` / `make test` (the agent builds with CGO against libvirt)
-- [ ] `svmm-proto` workflow: pin the protoc version (`arduino/setup-protoc` `version:`) to the one that wrote the committed files (`libprotoc 36.2`, recorded in the generated headers), or `make check` fails on the header line
-- [ ] Add a CI workflow to `SVMM` (`mix precommit`, with the Elixir/OTP versions of `.tool-versions`); there is none today
+- [x] `svmm-agent` workflow: install `libvirt-dev` and `pkg-config` before `make lint` / `make test` (the agent builds with CGO against libvirt)
+- [x] `svmm-proto` workflow: pin the protoc version (`arduino/setup-protoc` `version:`) to the one that wrote the committed files (`libprotoc 36.2`, recorded in the generated headers), or `make check` fails on the header line
+- [~] CI workflow for `SVMM` (`mix format --check-formatted`, `mix precommit`, Elixir 1.20 / OTP 29): added; one test (`cluster_test.exs`, a second BEAM node) failed on the runner because of `connection: :standard` and is fixed locally; remove the "Diagnose Erlang distribution" step from the workflow once the run is green
+- [ ] Bump `ekv` 0.4.10 and `durable_server` 0.1.9 (storage layer: test first), `phoenix_live_view` 1.2.16 and the other Hex minor updates
 
 
 ## UI follow-ups (design only)

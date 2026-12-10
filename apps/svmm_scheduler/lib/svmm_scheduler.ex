@@ -50,10 +50,22 @@ defmodule SvmmScheduler do
     {pin, params} = Map.pop(params, :agent_id)
 
     with {:ok, agent_id} <- Placement.target(action, params, pin, Inventory.list_vms()),
+         :ok <- check_shared_storage(action, agent_id, params),
          {:ok, id} <- Agents.command(agent_id, action, params) do
       {:ok, %{id: id, agent_id: agent_id}}
     end
   end
+
+  # An agent only knows the VMs of its own host. An image on shared storage (NFS) may be a disk
+  # of a VM on another host, which the server alone can see: refuse what would corrupt it.
+  defp check_shared_storage(:delete_volume, agent_id, %{pool: pool, name: name}),
+    do: Svmm.Storage.check_delete(agent_id, pool, name)
+
+  defp check_shared_storage(:change_disk, agent_id, %{op: :add, pool: pool, volume: volume} = p)
+       when pool != "" and volume != "",
+       do: Svmm.Storage.check_attach(agent_id, pool, volume, p)
+
+  defp check_shared_storage(_action, _agent_id, _params), do: :ok
 
   @doc """
   Creates a VM, choosing the host. `source` is `{:xml, xml}` (define from raw libvirt

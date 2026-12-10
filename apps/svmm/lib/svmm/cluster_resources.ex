@@ -17,8 +17,6 @@ defmodule Svmm.ClusterResources do
   alias Svmm.ClusterCheck
   alias Svmm.Inventory
 
-  @shared_pool_types ~w(netfs iscsi iscsi-direct rbd gluster sheepdog zfs)
-
   @doc "The resources of a cluster, from the current inventory."
   @spec for_cluster(String.t(), DateTime.t()) :: map()
   def for_cluster(cluster_id, now \\ DateTime.utc_now()) do
@@ -60,5 +58,5 @@ defmodule Svmm.ClusterResources do
   end
 
   defp shared?(by_host),
-    do: Enum.any?(by_host, fn {_uuid, i} -> i && Map.get(i, :type) in @shared_pool_types end)
+    do: Enum.any?(by_host, fn {_uuid, i} -> i && Svmm.Storage.shared?(i) end)
 end

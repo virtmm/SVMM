@@ -2062,6 +2062,14 @@ A cluster is the set of hosts a VM can be created on and, later, migrated to, so
 
 **Not done**: external snapshot revert and delete (the agent refuses them); a snapshot tree view; scheduled snapshots.
 
+### 21.29 Shared storage safety and VM tuning (SAP)
+
+**Shared storage** (`Svmm.Storage`): the agent only knows the VMs of its own host, so on a shared pool (NFS, iSCSI, rbd, gluster; `zfs` and `logical` are local) the server answers who else uses a volume. Two pools are the same storage when their type and source are (host name case and a trailing slash ignored); a volume's path on a host is the pool's target path plus the volume name, so hosts may call and mount the pool differently. `SvmmScheduler.submit/2` refuses `delete_volume` while a VM of another host has the volume as a disk, and `change_disk` (add) for a writable disk next to any other user or next to a writer; read-only and shareable disks (an install ISO) may be used by many. The UI and REST show the conflict as a sentence (`{:error, {:conflict, message}}`). Not done: a path-based attach (only `pool` plus `volume` is resolved), iSCSI pool creation and block disks, upload to a pool (design in TODO §4).
+
+**VM tuning** (proto `VmSpec.Tuning`, agent `internal/domainxml/tuning.go`): vCPU topology, `vcpupin`, `emulatorpin`, I/O threads and their pins, guest NUMA cells (optionally bound strictly to a host node), huge pages (2 MiB or 1 GiB, memory a whole number of pages, `nosharepages`), locked memory (with a `hard_limit` of the guest plus 1 GiB), no balloon, cache passthrough and the vhostmd channel. `ValidateTuning` checks it against the spec (vCPU count, memory) and against the host topology when the capabilities give one (`libvirt.tuningTopology`: CPUs, NUMA nodes, huge page sizes), before the disk is made; a host that did not say what it has is only checked for well-formed lists. A session connection refuses pinning, huge pages, locked memory and bound NUMA cells (they need a system connection). A spec without tuning builds exactly the XML it did before. The XML of a SAP-style guest was checked by hand against libvirt's `domain.rng` (`virt-xml-validate`); the host setup of vhostmd and the operating systems that have it are in the wiki page *SAP-workloads*.
+
+**Not done**: the server, REST and the create form do not pass `tuning` (the proto release v0.3.0 carries it); the agent does not report vhostmd; the SAP profile, exclusive CPU accounting and pinned placement (TODO §6).
+
 ### 21.17 Mutual TLS of the agent channel
 
 

@@ -32,8 +32,6 @@ defmodule Svmm.ClusterCheck do
           hosts: [String.t()]
         }
 
-  # Pool types whose data is shared by every host that defines them the same way.
-  @shared_pool_types ~w(netfs iscsi iscsi-direct rbd gluster sheepdog zfs)
   # A pool with less free space than this share of its capacity is a warning, half of it an error.
   @low_free 0.10
   @default_cluster Svmm.Topology.default_cluster_id()
@@ -432,7 +430,7 @@ defmodule Svmm.ClusterCheck do
     Enum.flat_map(names, fn name ->
       having = for v <- views, p <- v.pools, p.name == name, do: {v, p}
       missing = views -- Enum.map(having, &elem(&1, 0))
-      shared? = Enum.any?(having, fn {_v, p} -> p.type in @shared_pool_types end)
+      shared? = Enum.any?(having, fn {_v, p} -> Svmm.Storage.shared?(p) end)
 
       missing_f =
         if missing != [] and (shared? or length(having) > 1) do
@@ -459,7 +457,7 @@ defmodule Svmm.ClusterCheck do
         values = having |> Enum.map(fn {_v, p} -> Map.get(p, key, "") end) |> Enum.uniq(),
         length(values) > 1,
         # A directory path may legitimately differ per host when the pool is local.
-        key != :path or Enum.any?(having, fn {_v, p} -> p.type in @shared_pool_types end) do
+        key != :path or Enum.any?(having, fn {_v, p} -> Svmm.Storage.shared?(p) end) do
       by_value =
         having
         |> Enum.group_by(fn {_v, p} -> Map.get(p, key, "") end, fn {v, _p} -> v.name end)
@@ -587,7 +585,7 @@ defmodule Svmm.ClusterCheck do
   defp local_path?(pools, path) do
     case Enum.find(pools, &(&1.path not in [nil, ""] and under?(path, &1.path))) do
       nil -> true
-      pool -> pool.type not in @shared_pool_types
+      pool -> not Svmm.Storage.shared?(pool)
     end
   end
 

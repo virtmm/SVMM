@@ -737,6 +737,8 @@ defmodule SvmmWeb.VmLive.Show do
   defp send_error(label, reason) when reason in [:not_connected, :no_transport],
     do: "#{label} was not sent: the agent is not connected."
 
+  defp send_error(label, {:conflict, message}), do: "#{label} was not sent: #{message}"
+
   defp send_error(label, reason), do: "#{label} was not sent (#{inspect(reason)})."
 
   # The commands sent to this VM, newest first.
