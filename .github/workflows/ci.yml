@@ -23,3 +23,12 @@ jobs:
       - run: mix format --check-formatted
       # Compiles with warnings as errors, then runs the tests of every app.
       - run: mix precommit
+      # Why can the cluster test not start a second node here? (only runs when something failed)
+      - name: Diagnose Erlang distribution
+        if: failure()
+        run: |
+          set +e
+          erl -noshell -eval 'io:format("~s ~s~n", [erlang:system_info(otp_release), erlang:system_info(version)]), halt().'
+          hostname; hostname -f; cat /etc/hosts; ip -br addr
+          epmd -names
+          timeout 30 erl -noshell -name probe@127.0.0.1 -setcookie probe -eval 'io:format("node ~p~n", [node()]), R = peer:start(#{name => other, host => "127.0.0.1", longnames => true, wait_boot => 15000, args => ["-setcookie", "probe"]}), io:format("peer ~p~n", [R]), halt().'
