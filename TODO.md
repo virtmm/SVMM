@@ -4,6 +4,21 @@ Items marked *(spec)* come from the Cockpit machines specification in `../docs/c
 (summary and rules: `SVMM_ARCHITECTURE.md` section 22). Describe behaviour in our own words, do not
 copy its text. *(new)* means the spec itself says Cockpit does not have it.
 
+## Up next (as of 2026-12-10)
+
+Ordered; the detail is in the sections below.
+
+1. **Commit the documentation** of 2026-12-10 (wiki pages Storage and SAP workloads, Developer guide, READMEs, TODO) and the removal of the diagnostic CI step. The CI fix, the proto v0.3.0 pins and the LiveView security update are committed and green.
+2. **Update the lab** (server and agent are behind: shared-storage checks, tuning, libvirt 12010 bindings, LiveView) and try the new libvirt bindings against the real libvirt there. First real snapshot only on a VM that is named disposable.
+3. **Pass `tuning` through the server** (`Svmm.Agents.VmSpec`, encoder, REST `POST /vms`, create form, `docs/rest_api.yaml`) so the SAP settings are reachable. Then: the agent reports whether `vhostmd` runs, and the scheduler keeps a vhostmd VM off a host without it (section 6).
+4. **NFS and upload** (section 4): default volume format by pool type, NFS owner/group/mode in `create_pool`, timeouts on pool operations, download from a URL, the streamed upload tunnel (proto v0.4.0), iSCSI pools and block disks; test on real NFS and iSCSI (not done: the lab has none). The setup is documented in the wiki page *Storage*.
+5. **SAP profile and placement** (section 6): capability gates (IOMMU, VFIO, huge pages configured, TuneD), exclusive CPU and device accounting, pinned versus cluster-managed workloads, the SAP profile in the create form.
+6. **Workloads and failover** (section 6): workload store and reactive reconciler, cluster-managed restart, cordon and drain, `migrate_vm`, automatic use of fencing.
+7. **Dependency updates:** `ekv` 0.4.10 and `durable_server` 0.1.9 (test the storage layer first), `gettext`, `libcluster`, `lazy_html`; the `hex_core` advisories come through the dev-only `sbom` tool.
+8. **Packaging and security:** RPM and systemd units, SBOM in the release, `svmm pki` and `svmm-agent enroll`, certificate renewal, replica security (sections 7 and 9).
+
+Documentation: the wiki pages *Storage*, *SAP workloads* and the CI and release section of the *Developer guide* describe what exists and what was tested; `SVMM_ARCHITECTURE.md` §21.29 has the design notes.
+
 ## 1. Agent & Hypervisor Layer (`svmm-agent`)
 
 - [x] Real libvirt `Hypervisor` for `svmm-agent` (`internal/libvirt`, CGO bindings `libvirt.org/go/libvirt`, mockable `Conn`/`Domain` interfaces)
@@ -202,7 +217,7 @@ CI runs on all three repos (2026-12-10). Actions are on the current majors (chec
 - [x] Tagged `svmm-proto` v0.1.0 and pinned the agent (`go.mod`) and the server (`apps/svmm_grpc/mix.exs`) to it; next tags are cut when the contract changes. (Original note: tag `svmm-proto` (for example `v0.1.0`, after pushing the commits with the new events) and pin both consumers to it: in `svmm-agent` run `go mod edit -dropreplace github.com/virtmm/svmm-proto` and `go get github.com/virtmm/svmm-proto@v0.1.0`; in `apps/svmm_grpc/mix.exs` replace the `path:` dependency with the git tag. The `replace => ../svmm-proto` line fails in CI because only one repo is checked out. Local development of both side by side then uses an uncommitted `go.work`
 - [x] `svmm-agent` workflow: install `libvirt-dev` and `pkg-config` before `make lint` / `make test` (the agent builds with CGO against libvirt)
 - [x] `svmm-proto` workflow: pin the protoc version (`arduino/setup-protoc` `version:`) to the one that wrote the committed files (`libprotoc 36.2`, recorded in the generated headers), or `make check` fails on the header line
-- [~] CI workflow for `SVMM` (`mix format --check-formatted`, `mix precommit`, Elixir 1.20 / OTP 29): added; one test (`cluster_test.exs`, a second BEAM node) failed on the runner because of `connection: :standard` and is fixed locally; remove the "Diagnose Erlang distribution" step from the workflow once the run is green
+- [x] CI workflow for `SVMM` (`mix format --check-formatted`, `mix precommit`, Elixir 1.20 / OTP 29): added; the cluster test (a second BEAM node) needed `epmd` running on the runner, now started by the workflow and the test helper; remove the "Diagnose Erlang distribution" step from the workflow once the run is green
 - [ ] Bump `ekv` 0.4.10 and `durable_server` 0.1.9 (storage layer: test first), `phoenix_live_view` 1.2.16 and the other Hex minor updates
 
 
