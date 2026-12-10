@@ -29,6 +29,7 @@ defmodule SvmmWeb.InventoryLiveTest do
           os: %{name: "linux", version: "Fedora 42", kernel: "6.14"},
           cpu_model: "EPYC",
           cpu_generation: "EPYC-Rome",
+          cpu_vendor: "AMD",
           cpu_count: 16,
           memory_bytes: 64 * 1_073_741_824,
           nics: [%{name: "eno1", mac: "aa:bb:cc", link_up: true, addresses: ["10.0.0.2/24"]}],
@@ -233,6 +234,7 @@ defmodule SvmmWeb.InventoryLiveTest do
       assert has_element?(view, "#hardware", "Fedora 42")
       assert has_element?(view, "#hardware", "16 CPUs")
       assert has_element?(view, "#hw-cpu-generation", "EPYC-Rome")
+      assert has_element?(view, "#hw-cpu-vendor", "AMD")
       assert has_element?(view, "#hardware", "64.0 GiB")
       assert has_element?(view, "#conn-a1", "system")
       assert has_element?(view, "#nic-eno1", "10.0.0.2/24")

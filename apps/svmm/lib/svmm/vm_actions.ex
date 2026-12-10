@@ -108,4 +108,152 @@ defmodule Svmm.VmActions do
   defp delete_note(%{readonly?: true}, _), do: "read-only"
   defp delete_note(%{shareable?: true}, _), do: "shareable"
   defp delete_note(_disk, _users), do: "only this VM uses it"
+  # --- snapshots, autostart, undefine ---
+
+  @running ~w(running blocked)a
+
+  @doc """
+  Checks a new snapshot of `vm`. `params` has `kind` (`:internal` or `:external`) and `memory`.
+  Answers `:ok` or `{:error, {:conflict, message}}` (the VM or its host cannot now) or
+  `{:error, {:invalid, message}}` (the request itself is wrong), so a caller fails early with a
+  sentence instead of an agent error.
+  """
+  @spec check_snapshot_create(map(), map()) :: :ok | {:error, {:conflict | :invalid, String.t()}}
+  def check_snapshot_create(vm, params) do
+    kind = Map.get(params, :kind, :internal)
+
+    with :ok <- online(vm),
+         :ok <- snapshot_gate(vm, kind),
+         :ok <- memory_only_running(vm, Map.get(params, :memory, false)) do
+      internal_disks(vm, kind)
+    end
+  end
+
+  @doc """
+  Checks reverting to or deleting the snapshot `name`: it must be one the agent listed, and an
+  external one is refused (the agent cannot revert to or delete those).
+  """
+  @spec check_snapshot_existing(map(), String.t()) ::
+          :ok | {:error, {:conflict | :invalid, String.t()}}
+  def check_snapshot_existing(vm, name) do
+    with :ok <- online(vm),
+         :ok <- snapshot_gate(vm, :internal) do
+      case Enum.find(Svmm.Agents.VmSnapshots.get(vm.agent_id, vm.uuid), &(&1.name == name)) do
+        nil ->
+          {:error, {:invalid, "There is no snapshot named #{name}."}}
+
+        %{kind: "external"} ->
+          {:error,
+           {:conflict,
+            "#{name} is an external snapshot: SVMM cannot revert to it or delete it. Use virsh."}}
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  @doc "Why a snapshot cannot be taken of this kind on this VM's host, or `nil`."
+  @spec snapshot_blocker(map(), :internal | :external) :: String.t() | nil
+  def snapshot_blocker(vm, kind) do
+    case snapshot_gate(vm, kind) do
+      :ok -> nil
+      {:error, {_, message}} -> message
+    end
+  end
+
+  @doc "Whether the VM runs (a memory snapshot needs it)."
+  @spec running?(map()) :: boolean()
+  def running?(vm), do: vm.alive? and vm.effective_state in @running
+
+  @doc "Checks the autostart flag change: a transient VM has no flag to set."
+  @spec check_autostart(map()) :: :ok | {:error, {:conflict, String.t()}}
+  def check_autostart(vm) do
+    cond do
+      not vm.alive? ->
+        online(vm)
+
+      Map.get(vm, :persistent) == false ->
+        {:error, {:conflict, "A transient VM has no autostart."}}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc "Checks undefining the VM: with `require_shutoff` it must be off."
+  @spec check_undefine(map(), map()) :: :ok | {:error, {:conflict, String.t()}}
+  def check_undefine(vm, params) do
+    with :ok <- online(vm) do
+      if Map.get(params, :require_shutoff, true) and vm.effective_state != :shutoff,
+        do: {:error, {:conflict, "The VM must be shut off to remove its definition."}},
+        else: :ok
+    end
+  end
+
+  @doc """
+  A VM that has snapshots is not deleted with its disks as it is: libvirt refuses, and the
+  snapshots would be lost silently. Answers a conflict until they are gone.
+  """
+  @spec check_delete(map()) :: :ok | {:error, {:conflict, String.t()}}
+  def check_delete(vm) do
+    case Map.get(vm, :snapshot_count, 0) do
+      n when is_integer(n) and n > 0 ->
+        {:error,
+         {:conflict,
+          "The VM has #{n} snapshot(s): delete them first (or remove the definition with " <>
+            "remove_snapshot_metadata)."}}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp online(%{alive?: true}), do: :ok
+  defp online(_vm), do: {:error, {:conflict, "The host is offline."}}
+
+  defp snapshot_gate(vm, kind) do
+    caps = Svmm.Inventory.capabilities_of_agent(vm.agent_id)
+    type = Map.get(vm, :connection_type) || :system
+    features = if kind == :external, do: [:snapshots, :external_snapshots], else: [:snapshots]
+
+    case Enum.find(features, &(Svmm.Capabilities.gate(caps, &1, type) == :no)) do
+      nil -> :ok
+      feature -> {:error, {:conflict, Svmm.Capabilities.reason(feature)}}
+    end
+  end
+
+  defp memory_only_running(vm, true) do
+    if vm.effective_state in @running,
+      do: :ok,
+      else: {:error, {:conflict, "A snapshot with memory needs a running VM."}}
+  end
+
+  defp memory_only_running(_vm, _), do: :ok
+
+  # An internal snapshot is stored in the qcow2 image itself: a raw disk cannot hold it.
+  defp internal_disks(vm, :external),
+    do:
+      (
+        _ = vm
+        :ok
+      )
+
+  defp internal_disks(vm, _kind) do
+    case Svmm.VmDevices.parse(vm.xml) do
+      {:ok, %{disks: disks}} ->
+        bad = for d <- disks, d.device == "disk", d.format not in ["qcow2"], do: d.target
+
+        if bad == [],
+          do: :ok,
+          else:
+            {:error,
+             {:conflict,
+              "An internal snapshot needs qcow2 disks; #{Enum.join(bad, ", ")} is not. " <>
+                "Use an external snapshot."}}
+
+      _ ->
+        :ok
+    end
+  end
 end

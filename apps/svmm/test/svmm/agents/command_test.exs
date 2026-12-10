@@ -26,6 +26,11 @@ defmodule Svmm.Agents.CommandTest do
              :change_disk,
              :change_filesystem,
              :change_volume,
+             :set_autostart,
+             :undefine_vm,
+             :create_snapshot,
+             :revert_snapshot,
+             :delete_snapshot,
              :full_refresh
            ]
   end
@@ -442,6 +447,74 @@ defmodule Svmm.Agents.CommandTest do
 
       assert {:error, :invalid_params} =
                Command.build("c", :create_vm, %{spec: spec, start: "yes"})
+    end
+  end
+
+  describe "snapshots, autostart and undefine" do
+    test "set_autostart needs a boolean" do
+      assert {:ok, %{params: %{vm_uuid: "u", autostart: true}}} =
+               Command.build("c", :set_autostart, %{vm_uuid: "u", autostart: true})
+
+      for bad <- [%{vm_uuid: "u"}, %{vm_uuid: "u", autostart: "yes"}, %{autostart: true}] do
+        assert {:error, :invalid_params} = Command.build("c", :set_autostart, bad)
+      end
+    end
+
+    test "undefine_vm requires a shut-off VM by default" do
+      assert {:ok, %{params: p}} = Command.build("c", :undefine_vm, %{vm_uuid: "u"})
+      assert p.require_shutoff == true
+      assert p.remove_nvram == false and p.remove_snapshot_metadata == false
+
+      assert {:ok, %{params: %{require_shutoff: false, remove_nvram: true}}} =
+               Command.build("c", :undefine_vm, %{
+                 vm_uuid: "u",
+                 require_shutoff: false,
+                 remove_nvram: true
+               })
+
+      assert {:error, :invalid_params} =
+               Command.build("c", :undefine_vm, %{vm_uuid: "u", remove_nvram: 1})
+    end
+
+    test "create_snapshot validates name, description and kind" do
+      assert {:ok, %{params: p}} = Command.build("c", :create_snapshot, %{vm_uuid: "u"})
+      assert %{name: "", kind: :internal, memory: false, quiesce: false} = p
+
+      assert {:ok, %{params: %{name: "before upgrade-1.2", kind: :external, memory: true}}} =
+               Command.build("c", :create_snapshot, %{
+                 vm_uuid: "u",
+                 name: "before upgrade-1.2",
+                 kind: :external,
+                 memory: true
+               })
+
+      for bad <- [
+            %{vm_uuid: "u", name: "-lead"},
+            %{vm_uuid: "u", name: "a/b"},
+            %{vm_uuid: "u", name: String.duplicate("a", 65)},
+            %{vm_uuid: "u", description: String.duplicate("d", 513)},
+            %{vm_uuid: "u", kind: :other},
+            %{vm_uuid: "u", memory: "yes"}
+          ] do
+        assert {:error, :invalid_params} = Command.build("c", :create_snapshot, bad)
+      end
+    end
+
+    test "revert and delete need a name and take flags" do
+      assert {:ok, %{params: %{name: "s", start: true, force: false}}} =
+               Command.build("c", :revert_snapshot, %{vm_uuid: "u", name: "s", start: true})
+
+      assert {:ok, %{params: %{with_children: true, children_only: false, metadata_only: false}}} =
+               Command.build("c", :delete_snapshot, %{
+                 vm_uuid: "u",
+                 name: "s",
+                 with_children: true
+               })
+
+      for action <- [:revert_snapshot, :delete_snapshot],
+          bad <- [%{vm_uuid: "u"}, %{vm_uuid: "u", name: ""}] do
+        assert {:error, :invalid_params} = Command.build("c", action, bad)
+      end
     end
   end
 end

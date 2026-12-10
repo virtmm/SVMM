@@ -21,6 +21,7 @@ defmodule SvmmWeb.API.Serializer do
       goodbye: Map.get(h, :goodbye),
       cpu_model: h.cpu_model,
       cpu_generation: Map.get(h, :cpu_generation, ""),
+      cpu_vendor: Map.get(h, :cpu_vendor, ""),
       os: Map.get(h, :os, %{}),
       tuned_profile: get_in(h, [:capabilities, :tuned_profile]),
       capabilities: Map.get(h, :capabilities, %{}),

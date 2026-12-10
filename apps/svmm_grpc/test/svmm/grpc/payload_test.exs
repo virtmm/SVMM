@@ -27,6 +27,7 @@ defmodule Svmm.Grpc.PayloadTest do
       host: %HostHardware{
         uuid: "u",
         cpu_generation: "Cascadelake-Server",
+        cpu_vendor: "Intel",
         os: %OperatingSystem{
           name: "linux",
           version: "F42",
@@ -44,6 +45,7 @@ defmodule Svmm.Grpc.PayloadTest do
              host: %{
                uuid: "u",
                cpu_generation: "Cascadelake-Server",
+               cpu_vendor: "Intel",
                os: %{name: "linux", kernel: "6", id: "fedora", version_id: "42"},
                nics: [%{name: "eno1", link_up: true, addresses: ["10.0.0.1/24"]}]
              }

@@ -15,6 +15,11 @@ defmodule Svmm.Grpc.CommandEncoder do
     ChangeVolumeCommand,
     CreateNetworkCommand,
     CreatePoolCommand,
+    CreateSnapshotCommand,
+    DeleteSnapshotCommand,
+    RevertSnapshotCommand,
+    SetAutostartCommand,
+    UndefineVmCommand,
     VmSpec
   }
 
@@ -159,6 +164,56 @@ defmodule Svmm.Grpc.CommandEncoder do
     {:ok, Events.new_change_filesystem(id, cmd)}
   end
 
+  def to_cloud_event(%Command{id: id, action: :set_autostart, params: p}),
+    do:
+      {:ok,
+       Events.new_set_autostart(id, %SetAutostartCommand{
+         vm_uuid: p.vm_uuid,
+         autostart: p.autostart
+       })}
+
+  def to_cloud_event(%Command{id: id, action: :undefine_vm, params: p}) do
+    cmd = %UndefineVmCommand{
+      vm_uuid: p.vm_uuid,
+      require_shutoff: p.require_shutoff,
+      remove_nvram: p.remove_nvram,
+      remove_snapshot_metadata: p.remove_snapshot_metadata,
+      remove_managed_save: p.remove_managed_save
+    }
+
+    {:ok, Events.new_undefine_vm(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :create_snapshot, params: p}) do
+    cmd = %CreateSnapshotCommand{
+      vm_uuid: p.vm_uuid,
+      name: p.name,
+      description: p.description,
+      kind: snapshot_kind(p.kind),
+      memory: p.memory,
+      quiesce: p.quiesce
+    }
+
+    {:ok, Events.new_create_snapshot(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :revert_snapshot, params: p}) do
+    cmd = %RevertSnapshotCommand{vm_uuid: p.vm_uuid, name: p.name, start: p.start, force: p.force}
+    {:ok, Events.new_revert_snapshot(id, cmd)}
+  end
+
+  def to_cloud_event(%Command{id: id, action: :delete_snapshot, params: p}) do
+    cmd = %DeleteSnapshotCommand{
+      vm_uuid: p.vm_uuid,
+      name: p.name,
+      with_children: p.with_children,
+      children_only: p.children_only,
+      metadata_only: p.metadata_only
+    }
+
+    {:ok, Events.new_delete_snapshot(id, cmd)}
+  end
+
   def to_cloud_event(%Command{id: id, action: :change_volume, params: p}) do
     cmd = %ChangeVolumeCommand{
       op: volume_op(p.op),
@@ -223,6 +278,9 @@ defmodule Svmm.Grpc.CommandEncoder do
   defp edit_op(:add), do: :OP_ADD
   defp edit_op(:edit), do: :OP_EDIT
   defp edit_op(:remove), do: :OP_REMOVE
+
+  defp snapshot_kind(:external), do: :KIND_EXTERNAL
+  defp snapshot_kind(_), do: :KIND_INTERNAL
 
   defp volume_op(:create), do: :OP_CREATE
   defp volume_op(:resize), do: :OP_RESIZE

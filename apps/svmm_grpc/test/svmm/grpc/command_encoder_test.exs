@@ -233,4 +233,62 @@ defmodule Svmm.Grpc.CommandEncoderTest do
                Events.parse_change_volume(ev)
     end
   end
+
+  test "snapshot, autostart and undefine commands" do
+    assert {:ok, ev} = encode(:set_autostart, %{vm_uuid: "u", autostart: true})
+    assert {:ok, %{vm_uuid: "u", autostart: true}} = Events.parse_set_autostart(ev)
+
+    assert {:ok, ev} =
+             encode(:undefine_vm, %{
+               vm_uuid: "u",
+               require_shutoff: true,
+               remove_nvram: true,
+               remove_snapshot_metadata: false,
+               remove_managed_save: false
+             })
+
+    assert {:ok, %{vm_uuid: "u", require_shutoff: true, remove_nvram: true}} =
+             Events.parse_undefine_vm(ev)
+
+    for {kind, wire} <- [internal: :KIND_INTERNAL, external: :KIND_EXTERNAL] do
+      assert {:ok, ev} =
+               encode(:create_snapshot, %{
+                 vm_uuid: "u",
+                 name: "s",
+                 description: "d",
+                 kind: kind,
+                 memory: true,
+                 quiesce: true
+               })
+
+      assert {:ok,
+              %{
+                vm_uuid: "u",
+                name: "s",
+                description: "d",
+                kind: ^wire,
+                memory: true,
+                quiesce: true
+              }} =
+               Events.parse_create_snapshot(ev)
+    end
+
+    assert {:ok, ev} =
+             encode(:revert_snapshot, %{vm_uuid: "u", name: "s", start: true, force: false})
+
+    assert {:ok, %{vm_uuid: "u", name: "s", start: true, force: false}} =
+             Events.parse_revert_snapshot(ev)
+
+    assert {:ok, ev} =
+             encode(:delete_snapshot, %{
+               vm_uuid: "u",
+               name: "s",
+               with_children: true,
+               children_only: false,
+               metadata_only: true
+             })
+
+    assert {:ok, %{name: "s", with_children: true, metadata_only: true}} =
+             Events.parse_delete_snapshot(ev)
+  end
 end

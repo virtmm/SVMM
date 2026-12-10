@@ -161,18 +161,47 @@ defmodule Svmm.ClusterCompat do
   end
 
   defp value(host, :cpu_vendor) do
-    case host[:cpu_model] |> to_string() |> String.downcase() do
-      "" -> :unknown
-      "intel" <> _ -> "Intel"
-      "genuineintel" <> _ -> "Intel"
-      "amd" <> _ -> "AMD"
-      "authenticamd" <> _ -> "AMD"
-      model -> model |> String.split(~r/[\s-]/, parts: 2) |> hd() |> String.capitalize()
+    case vendor(host[:cpu_vendor]) do
+      :unknown -> vendor_from_model(host[:cpu_model])
+      vendor -> vendor
     end
   end
 
   defp value(host, :cpu_model), do: text(host[:cpu_model])
   defp value(host, :cpu_generation), do: text(host[:cpu_generation])
+
+  # The vendor the agent reported, written the same way for every host.
+  defp vendor(v) when is_binary(v) do
+    case v |> String.trim() |> String.downcase() do
+      "" ->
+        :unknown
+
+      "genuineintel" ->
+        "Intel"
+
+      "authenticamd" ->
+        "AMD"
+
+      other ->
+        String.capitalize(other)
+        |> then(&if(other in ["amd", "ibm"], do: String.upcase(other), else: &1))
+    end
+  end
+
+  defp vendor(_), do: :unknown
+
+  # An agent that did not report the vendor: only a model that says it (a brand name). libvirt
+  # often gives the architecture as the model ("x86_64"), which says nothing about the maker.
+  defp vendor_from_model(model) do
+    model = model |> to_string() |> String.downcase()
+
+    cond do
+      String.contains?(model, ["intel", "xeon", "core(tm)"]) -> "Intel"
+      String.contains?(model, ["amd", "epyc", "ryzen", "opteron"]) -> "AMD"
+      String.contains?(model, ["neoverse", "cortex", "ampere", "graviton"]) -> "ARM"
+      true -> :unknown
+    end
+  end
 
   defp gate_of(:uefi), do: :uefi
   defp gate_of(:tpm), do: :tpm

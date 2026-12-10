@@ -103,6 +103,12 @@ defmodule SvmmWeb.Router do
     post "/vms/:agent_id/:uuid/adopt", VmController, :adopt
     delete "/vms/:agent_id/:uuid/adopt", VmController, :unadopt
     delete "/vms/:agent_id/:uuid", VmController, :delete
+    get "/vms/:agent_id/:uuid/snapshots", SnapshotController, :index
+    post "/vms/:agent_id/:uuid/snapshots", SnapshotController, :create
+    post "/vms/:agent_id/:uuid/snapshots/:name/revert", SnapshotController, :revert
+    delete "/vms/:agent_id/:uuid/snapshots/:name", SnapshotController, :delete
+    put "/vms/:agent_id/:uuid/autostart", SnapshotController, :autostart
+    post "/vms/:agent_id/:uuid/undefine", SnapshotController, :undefine
     put "/vms/:agent_id/:uuid/xml", VmController, :update_xml
     post "/vms/:agent_id/:uuid/actions/:action", VmController, :power
     put "/vms/:agent_id/:uuid/cdroms/:target", VmController, :media

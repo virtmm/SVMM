@@ -1357,4 +1357,245 @@ defmodule SvmmWeb.APITest do
       assert call(conn, :post, "/api/v1/clusters/nope/adopt", secret).status == 404
     end
   end
+
+  describe "snapshots, autostart and undefine" do
+    @qcow2 "<domain><name>vm-a</name><uuid>%UUID%</uuid><devices>" <>
+             "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/images/a.qcow2'/><target dev='vda'/></disk>" <>
+             "</devices></domain>"
+
+    defp modify(ctx, extra) do
+      v = ctx.vm_a
+
+      send_event(
+        v.agent,
+        :vm,
+        Map.merge(
+          %{
+            change: :modified,
+            uuid: v.uuid,
+            name: v.name,
+            state: :running,
+            vcpus: 1,
+            memory_bytes: 1024,
+            persistent: true,
+            xml: String.replace(@qcow2, "%UUID%", v.uuid)
+          },
+          extra
+        )
+      )
+    end
+
+    defp snapshot(name, parent \\ "", kind \\ "internal"),
+      do: %{
+        name: name,
+        parent: parent,
+        description: "",
+        state: "shutoff",
+        created_at: DateTime.utc_now(),
+        current: false,
+        kind: kind,
+        memory: false
+      }
+
+    defp vm_path(ctx), do: "/api/v1/vms/#{ctx.vm_a.agent}/#{ctx.vm_a.uuid}"
+
+    test "take a snapshot: 202, sent to the VM's agent, and refused early when it cannot be",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      path = vm_path(ctx) <> "/snapshots"
+
+      # The VM of the setup has a disk without a qcow2 driver: raw, so no internal snapshot.
+      body = json_response(call(conn, :post, path, secret, %{"name" => "s1"}), 409)
+      assert body["error"]["code"] == "invalid_state"
+      assert body["error"]["message"] =~ "qcow2"
+      refute_received {:sent, _, %{action: :create_snapshot}}
+
+      modify(ctx, %{})
+
+      resp =
+        call(conn, :post, path, secret, %{
+          "name" => "s1",
+          "description" => "before upgrade",
+          "memory" => true,
+          "quiesce" => true
+        })
+
+      assert %{"command" => %{"id" => id}} = json_response(resp, 202)
+
+      assert_receive {:sent, agent,
+                      %{
+                        id: ^id,
+                        action: :create_snapshot,
+                        params: %{
+                          name: "s1",
+                          description: "before upgrade",
+                          kind: :internal,
+                          memory: true,
+                          quiesce: true
+                        }
+                      }}
+
+      assert agent == ctx.vm_a.agent
+
+      # External needs no qcow2 disks.
+      assert call(conn, :post, path, secret, %{"kind" => "external"}).status == 202
+      assert_receive {:sent, _, %{action: :create_snapshot, params: %{kind: :external}}}
+
+      # A memory snapshot needs a running VM.
+      modify(ctx, %{state: :shutoff})
+      body = json_response(call(conn, :post, path, secret, %{"memory" => true}), 409)
+      assert body["error"]["message"] =~ "running"
+
+      # The request itself is checked.
+      assert call(conn, :post, path, secret, %{"kind" => "weird"}).status == 422
+      assert call(conn, :post, path, secret, %{"memory" => "yes"}).status == 422
+      assert call(conn, :post, path, secret, %{"name" => "-bad"}).status == 422
+    end
+
+    test "a host that cannot snapshot is refused with the reason",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      modify(ctx, %{})
+
+      send_event(ctx.vm_a.agent, :registration, %{
+        connection_type: :system,
+        user: "",
+        agent_version: "0.2.0",
+        host: %{
+          uuid: ctx.vm_a.host,
+          hostname: "kvm",
+          os: %{},
+          cpu_model: "x",
+          cpu_count: 1,
+          capabilities: %{domain: %{disk_snapshot: false, external_snapshot: false}}
+        }
+      })
+
+      body =
+        json_response(call(conn, :post, vm_path(ctx) <> "/snapshots", secret, %{}), 409)
+
+      assert body["error"]["message"] == Svmm.Capabilities.reason(:snapshots)
+
+      assert call(conn, :post, vm_path(ctx) <> "/snapshots/x/revert", secret, %{}).status == 409
+    end
+
+    test "revert and delete need an existing, internal snapshot", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      modify(ctx, %{snapshot_count: 3})
+
+      send_event(ctx.vm_a.agent, :vm_snapshots, %{
+        vm_uuid: ctx.vm_a.uuid,
+        snapshots: [snapshot("base"), snapshot("child", "base"), snapshot("ext", "", "external")]
+      })
+
+      base = vm_path(ctx) <> "/snapshots/base"
+
+      assert call(conn, :post, base <> "/revert", secret, %{"start" => true}).status == 202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :revert_snapshot,
+                        params: %{name: "base", start: true, force: false}
+                      }}
+
+      assert call(conn, :delete, base, secret, %{"with_children" => true}).status == 202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :delete_snapshot,
+                        params: %{name: "base", with_children: true, children_only: false}
+                      }}
+
+      assert call(conn, :delete, vm_path(ctx) <> "/snapshots/nope", secret).status == 422
+      assert call(conn, :post, vm_path(ctx) <> "/snapshots/ext/revert", secret, %{}).status == 409
+      assert call(conn, :post, base <> "/revert", secret, %{"start" => "yes"}).status == 422
+
+      listed = json_response(call(conn, :get, vm_path(ctx) <> "/snapshots", secret), 200)
+      assert ["base", "child", "ext"] = Enum.map(listed["snapshots"], & &1["name"]) |> Enum.sort()
+    end
+
+    test "autostart is set for a persistent VM only", %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      path = vm_path(ctx) <> "/autostart"
+      modify(ctx, %{})
+
+      assert call(conn, :put, path, secret, %{"autostart" => true}).status == 202
+      assert_receive {:sent, _, %{action: :set_autostart, params: %{autostart: true}}}
+
+      assert call(conn, :put, path, secret, %{}).status == 422
+      assert call(conn, :put, path, secret, %{"autostart" => "on"}).status == 422
+
+      modify(ctx, %{persistent: false})
+      assert call(conn, :put, path, secret, %{"autostart" => true}).status == 409
+    end
+
+    test "undefine needs a shut-off VM by default and only removes the definition",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      path = vm_path(ctx) <> "/undefine"
+      modify(ctx, %{})
+
+      assert call(conn, :post, path, secret, %{}).status == 409
+      refute_received {:sent, _, %{action: :undefine_vm}}
+
+      modify(ctx, %{state: :shutoff})
+      assert call(conn, :post, path, secret, %{"remove_nvram" => true}).status == 202
+
+      assert_receive {:sent, _,
+                      %{
+                        action: :undefine_vm,
+                        params: %{
+                          require_shutoff: true,
+                          remove_nvram: true,
+                          remove_snapshot_metadata: false
+                        }
+                      }}
+
+      modify(ctx, %{state: :running})
+      assert call(conn, :post, path, secret, %{"require_shutoff" => false}).status == 202
+      assert_receive {:sent, _, %{action: :undefine_vm, params: %{require_shutoff: false}}}
+    end
+
+    test "a viewer and another cluster's user cannot, and every request is audited",
+         %{conn: conn, users: u} = ctx do
+      modify(ctx, %{})
+      viewer = token(u, "viewer")
+      op = token(u, "power_user")
+      admin = token(u, "admin")
+
+      for {method, suffix} <- [
+            {:post, "/snapshots"},
+            {:post, "/snapshots/x/revert"},
+            {:delete, "/snapshots/x"},
+            {:put, "/autostart"},
+            {:post, "/undefine"}
+          ] do
+        assert call(conn, method, vm_path(ctx) <> suffix, viewer, %{"autostart" => true}).status ==
+                 403
+
+        other = "/api/v1/vms/#{ctx.vm_b.agent}/#{ctx.vm_b.uuid}" <> suffix
+        assert call(conn, method, other, op, %{"autostart" => true}).status == 404
+      end
+
+      assert call(conn, :post, vm_path(ctx) <> "/snapshots", op, %{"name" => "audited"}).status ==
+               202
+
+      entries = json_response(call(conn, :get, "/api/v1/audit?action=vm.snapshot", admin), 200)
+      assert Enum.any?(entries["entries"], &(&1["action"] == "vm.snapshot_create"))
+    end
+
+    test "deleting a VM that has snapshots is refused until they are gone",
+         %{conn: conn, users: u} = ctx do
+      secret = token(u, "power_user")
+      modify(ctx, %{snapshot_count: 2})
+
+      body = json_response(call(conn, :delete, vm_path(ctx), secret), 409)
+      assert body["error"]["message"] =~ "snapshot"
+      refute_received {:sent, _, %{action: :delete_vm}}
+
+      modify(ctx, %{snapshot_count: 0})
+      assert call(conn, :delete, vm_path(ctx), secret).status == 202
+      assert_receive {:sent, _, %{action: :delete_vm}}
+    end
+  end
 end

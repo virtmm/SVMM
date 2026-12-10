@@ -757,6 +757,9 @@ defmodule SvmmWeb.HostLive.Show do
             <div class="flex justify-between px-4 py-2">
               <dt class="text-base-content/60">CPU</dt>
               <dd id="hw-cpu">
+                <span :if={Map.get(@host, :cpu_vendor, "") != ""} id="hw-cpu-vendor">
+                  {@host.cpu_vendor} &middot;
+                </span>
                 {@host.cpu_model} &middot; {@host.cpu_count} CPUs<span
                   :if={Map.get(@host, :cpu_generation, "") != ""}
                   id="hw-cpu-generation"

@@ -29,13 +29,13 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] `delete_vm` command: destroys the VM and removes its definition (NVRAM, snapshot metadata); optionally the disk images only it uses (never CD-ROMs, read-only or shared images, or images another VM uses); Delete button with confirmation on the VM page. Not tried against a real libvirt yet
 - [x] Extended VM commands: `reboot_vm`, `pause_vm`, `resume_vm`
 - [ ] Force reboot, NMI, send key *(spec: `vm.md` §5.2)*
-- [ ] Rename (shut off only), autostart, description *(spec: `vm.md` §5.2, §5.7)*
+- [~] Rename (shut off only) and description are not done; autostart is (§21.28) *(spec: `vm.md` §5.2, §5.7)*
 - [ ] Delete: snapshots are removed as metadata only (their disk files stay); transient VMs vanish after stop *(spec: `vm.md` §5.4)*
 - [ ] Clone a VM (agent copies disks, new UUID/MAC/NVRAM) *(spec: `vm.md` §5.5)*
 - [ ] Migrate a VM (live, persistent or temporary, shared or copied storage) *(spec: `vm.md` §5.6)*
 - [~] VM settings: shown read-only (memory, vCPU and topology, CPU, machine, firmware, boot order, TPM, watchdog, vsock, balloon, huge pages, IO threads, pinning, NUMA, clock, events) from the XML (`Svmm.VmSettings`, VM page and REST `settings`); editing them is not done *(spec: `vm.md` §6)*
 - [ ] "Changes pending" indicator with shutdown-and-restart action *(spec: `vm.md` §6.8)*
-- [~] Snapshots: listed (`vm_snapshots` event, VM page and REST `snapshots`); create, revert and delete are commands not done yet *(spec: `vm.md` §8)*
+- [~] Snapshots: listed (`vm_snapshots` event, VM page and REST `snapshots`); create, revert and delete are done (§21.28) *(spec: `vm.md` §8)*
 - [x] Create VM button on the host page (host preselected)
 - [x] Create VM from options (x86_64 and aarch64 hosts): ISO path on the host, PXE, existing disk image or none; new qcow2/raw disk made through the libvirt storage API; scheduler picks the host; UI at `/vms/new` with Options and XML tabs. not tried against a real libvirt yet *(spec: `vm.md` §10)*
 - [ ] Create VM from a URL (download), cloud image, disk size and format choices beyond qcow2/raw
@@ -82,7 +82,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [x] Cluster networks and storage views: `/clusters/:id` lists every network and pool of the cluster with what each host has (`Svmm.ClusterResources`, REST `GET /clusters/:id/resources`)
 - [~] Pool capacity alerts (host page and cluster checks) and over-commit warning for thin images (volumes already listed add up to more than the pool; a pool nobody opened is not judged); per-VM disk I/O in the usage report is not done
 - [ ] More pool types: LVM, iSCSI, Ceph RBD, ZFS, disk; pool `build`
-- [ ] VM snapshots (internal and external), revert and delete; the gates exist, the commands do not
+- [x] VM snapshots: take (internal or external, memory, quiesce), revert and delete (internal only) on the VM page and REST, with early checks and the capability gates (§21.28); not tried against a real libvirt. External revert and delete are not done
 - [ ] VM backup: full and incremental through the libvirt backup API
 - [x] CD-ROM insert and eject (`change_media`, VM page; not tried against a real libvirt) *(spec: `storage.md` §4.5)*
 - [ ] Host device passthrough add/remove *(spec: `vm.md` §9.5)*
@@ -125,7 +125,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 - [ ] Workloads (desired state) in topology and a reconciler: replicas, `spread` required/preferred/none
 - [ ] Placement mode per workload: pinned (libvirt autostart, toggle) or cluster-managed (agent waits for the scheduler after reconnect)
 - [x] `goodbye` event (reboot, poweroff, maintenance, agent_restart) shown as the host badge; `autostart` and `persistent` reported per VM
-- [ ] `set_autostart` and `undefine_vm` actions
+- [x] `set_autostart` and `undefine_vm` actions (VM page toggle and *Advanced*, REST); undefine removes the definition only (§21.28)
 - [~] Cluster management modes (unmanaged, reactive, full) and VM origin: **step 1 done** (origin label, Adopt, built-in Default cluster for new hosts); the workload store with `cluster-persistent` and the reactive reconciler, then full mode with quarantine, preview and a circuit breaker, are not (design: architecture §23.9)
 - [ ] Cluster-managed restart: start on the same host when it returns, relocate after `restart_grace` if tagged, stop stale copies by generation
 - [ ] Host cordon and drain

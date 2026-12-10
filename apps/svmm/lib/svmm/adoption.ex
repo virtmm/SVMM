@@ -15,6 +15,8 @@ defmodule Svmm.Adoption do
       other hosts
     * `:missing_network`: a network or bridge it uses is missing on another host of the cluster
     * `:duplicate_identity`: its UUID or a MAC address is also on a VM of another host
+    * `:has_snapshots`: it has snapshots (kept in its disk images and libvirt metadata on this
+      host, so they cannot move with it), and the cluster has other hosts
 
   The Default cluster has no cluster features, so nothing is adopted into it. Nothing here can see
   that another tool (oVirt, OpenStack, a script) manages the VM too.
@@ -69,6 +71,7 @@ defmodule Svmm.Adoption do
   def reason_text(:local_storage), do: "its disks are only on this host's storage"
   def reason_text(:missing_network), do: "a network or bridge it uses is missing on another host"
   def reason_text(:duplicate_identity), do: "its UUID or a MAC address is on a VM of another host"
+  def reason_text(:has_snapshots), do: "it has snapshots, which stay on this host"
   def reason_text(other), do: to_string(other)
 
   defp classify(host, hosts, vms) do
@@ -98,7 +101,7 @@ defmodule Svmm.Adoption do
   defp reasons(_vm, %{reported?: false}, _others, _vms), do: [:host_not_reported]
 
   defp reasons(vm, view, others, vms) do
-    ([unsettled(vm), passthrough(vm), duplicate(vm, vms)] ++
+    ([unsettled(vm), passthrough(vm), duplicate(vm, vms), snapshots(vm, others)] ++
        ClusterCheck.vm_blockers(vm, view, others))
     |> Enum.filter(& &1)
     |> Enum.uniq()
@@ -106,6 +109,11 @@ defmodule Svmm.Adoption do
 
   defp unsettled(%{state: state}) when state in [:unknown, :crashed], do: :unsettled
   defp unsettled(_vm), do: nil
+
+  defp snapshots(vm, [_ | _]),
+    do: if(Map.get(vm, :snapshot_count, 0) > 0, do: :has_snapshots)
+
+  defp snapshots(_vm, []), do: nil
 
   defp passthrough(%{xml: xml}) when is_binary(xml),
     do: if(String.contains?(xml, "<hostdev"), do: :passthrough)

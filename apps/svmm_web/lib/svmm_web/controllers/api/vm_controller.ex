@@ -65,7 +65,8 @@ defmodule SvmmWeb.API.VmController do
     conn = audit(conn, "vm.delete", uuid)
 
     with :ok <- authorize(conn, :manage),
-         {:ok, vm} <- fetch_vm(conn, agent_id, uuid) do
+         {:ok, vm} <- fetch_vm(conn, agent_id, uuid),
+         :ok <- VmActions.check_delete(vm) do
       disks = VmActions.delete_disks(vm)
       paths = chosen_paths(disks, params)
       conn = audit(conn, "vm.delete", uuid, %{name: vm.name, remove_paths: paths})

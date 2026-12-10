@@ -61,7 +61,7 @@ defp deps do
     # Shared wire contract (generated protobuf + CloudEvents helpers).
     # Pinned to a release tag, never main. To work on the contract at the same time, temporarily use
     #   {:svmm_proto, path: "../../../svmm-proto/elixir"}
-    {:svmm_proto, github: "virtmm/svmm-proto", sparse: "elixir", tag: "v0.1.0"},
+    {:svmm_proto, github: "virtmm/svmm-proto", sparse: "elixir", tag: "v0.2.0"},
     {:grpc_server, "~> 1.1"}
   ]
 end
@@ -2048,7 +2048,22 @@ A cluster is the set of hosts a VM can be created on and, later, migrated to, so
 
 **Not done**: commands to change settings, take, revert and delete snapshots, set autostart or undefine a VM; the topology is not used by the scheduler yet.
 
+### 21.28 Snapshots, autostart, undefine and the CPU vendor
+
+**Commands** (proto v0.2.0, `Svmm.Agents.Command` validates, `Svmm.Grpc.CommandEncoder` encodes, `SvmmScheduler.Placement` sends them to the VM's own agent): `:create_snapshot` (`name`, `description`, `kind` internal or external, `memory`, `quiesce`), `:revert_snapshot` (`name`, `start`, `force`), `:delete_snapshot` (`name`, `with_children`, `children_only`, `metadata_only`), `:set_autostart` (`autostart`) and `:undefine_vm` (`require_shutoff` default true, `remove_nvram`, `remove_snapshot_metadata`, `remove_managed_save`). Names follow `[A-Za-z0-9][A-Za-z0-9._ -]{0,63}`; an empty snapshot name lets libvirt choose.
+
+**Early checks** (`Svmm.VmActions`, shared by the UI and REST so both fail before sending, with `{:error, {:conflict | :invalid, message}}`: 409 `invalid_state` or 422): the host must be online; `Svmm.Capabilities` gates `:snapshots` (and `:external_snapshots` for the external kind) with the existing reason texts, an unknown capability does not block; a memory snapshot needs a running VM; an internal snapshot is refused when the saved XML has a disk that is not qcow2 (a disk without `<driver type>` is raw); revert and delete need a snapshot that `Svmm.Agents.VmSnapshots` lists, and an external one is refused (the agent cannot revert to or delete those); autostart is refused for a transient VM; undefine with `require_shutoff` needs a shut-off VM. Deleting a VM with `snapshot_count > 0` is refused with 409 (`DeleteVmCommand` has no snapshot flag, so the snapshots must be deleted first, or the definition removed alone with `remove_snapshot_metadata`).
+
+**REST** (`SnapshotController`, power_user, audited as `vm.snapshot_create`, `vm.snapshot_revert`, `vm.snapshot_delete`, `vm.autostart`, `vm.undefine`): `GET/POST /vms/:agent/:uuid/snapshots`, `POST .../snapshots/:name/revert`, `DELETE .../snapshots/:name`, `PUT .../autostart`, `POST .../undefine`; each answers 202 with the command. **UI**: the VM page has a *Take snapshot* form (external only when the host reports it, memory only for a running VM), *Revert* and *Delete* per internal snapshot (confirmation; *with children* when it has children; disabled with the capability reason), an autostart toggle, and *Remove definition (undefine)* in a collapsed *Advanced* section that asks for the VM name. Results show in the command list and a flash. **Undefine removes the definition only**: the disks stay on the host and SVMM forgets the VM; to delete a VM with its disks use Delete.
+
+**Adoption**: a VM with snapshots is held with `:has_snapshots` when the cluster has other hosts (its snapshots live in its disk images and libvirt metadata on this host, so they cannot move with it).
+
+**CPU vendor**: `HostHardware.cpu_vendor` (registration) is stored in the host record, shown on the host page (`#hw-cpu-vendor`) and in REST (`cpu_vendor`). `Svmm.ClusterCompat` uses it for the *CPU vendor* check (`GenuineIntel` and `Intel` are the same vendor) and only when it is empty falls back to the model's brand name (Intel, AMD, ARM); an architecture string such as `x86_64` is `:unknown`, never a vendor.
+
+**Not done**: external snapshot revert and delete (the agent refuses them); a snapshot tree view; scheduled snapshots.
+
 ### 21.17 Mutual TLS of the agent channel
+
 
 The agent channel (`Connect` and `ConsoleTunnel`) uses mTLS, as decided in §22.6. **Server**: `Svmm.Grpc.TLS` builds the listener credential from `GRPC_TLS_CERT`, `GRPC_TLS_KEY` and `GRPC_TLS_CA` (default `/etc/svmm/pki/{server.crt,server.key,ca.crt}`): TLS 1.3 only, a client certificate signed by that CA is required. TLS is on unless `GRPC_TLS=false`; the dev and test environments default it to off (`config :svmm, grpc_tls_default: false`), production refuses to start the listener without the files. **Identity**: the common name of the client certificate is the agent id. `Svmm.Grpc.AgentServer` takes it from the peer certificate and closes the stream (`PERMISSION_DENIED`) when an event's CloudEvent `source` names anyone else, so an agent cannot speak for another one; a certificate without a common name is `UNAUTHENTICATED`. **Agent**: `internal/transport` loads `-tls-cert`, `-tls-key` and `-tls-ca` (defaults `/etc/svmm-agent/pki/{agent.crt,agent.key,ca.crt}`), trusts only that CA (not the system roots), requires TLS 1.3 and refuses to start when the certificate's common name differs from the agent id. `-insecure` / `GRPC_TLS=false` are explicit opt-outs on both ends, with a warning at server start and on every agent connection attempt.
 

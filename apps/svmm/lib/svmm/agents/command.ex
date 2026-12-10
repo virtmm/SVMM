@@ -46,6 +46,12 @@ defmodule Svmm.Agents.Command do
       the saved definition of a shut-off VM only (virtiofs).
     * `:change_volume` - `op` (`:create`, `:resize` or `:clone`), `pool`, `name`, `format`, `capacity_bytes` (`:create`, `:resize`),
       `backing` (`:create`; a volume of the same pool, by name or path), `new_name` and `new_pool` (`:clone`, optional `format` converts).
+    * `:set_autostart` - `vm_uuid`, `autostart` (boolean, required); the VM must be persistent.
+    * `:undefine_vm` - `vm_uuid`, `require_shutoff` (default `true`), `remove_nvram`, `remove_snapshot_metadata`, `remove_managed_save`
+      (booleans, default `false`): removes only the saved definition, the disks stay.
+    * `:create_snapshot` - `vm_uuid`, `name` (optional), `description`, `kind` (`:internal` default, or `:external`), `memory`, `quiesce`.
+    * `:revert_snapshot` - `vm_uuid`, `name` (required), `start`, `force`.
+    * `:delete_snapshot` - `vm_uuid`, `name` (required), `with_children`, `children_only`, `metadata_only`.
     * `:full_refresh` - none; the agent resends registration, VMs and sync
 
   Build commands with `build/3`, which validates them. The `id` identifies the
@@ -79,6 +85,11 @@ defmodule Svmm.Agents.Command do
           | :change_disk
           | :change_filesystem
           | :change_volume
+          | :set_autostart
+          | :undefine_vm
+          | :create_snapshot
+          | :revert_snapshot
+          | :delete_snapshot
           | :full_refresh
   @type t :: %__MODULE__{
           action: action() | atom() | String.t(),
@@ -108,6 +119,11 @@ defmodule Svmm.Agents.Command do
     :change_disk,
     :change_filesystem,
     :change_volume,
+    :set_autostart,
+    :undefine_vm,
+    :create_snapshot,
+    :revert_snapshot,
+    :delete_snapshot,
     :full_refresh
   ]
   @max_xml 1_048_576
@@ -129,6 +145,8 @@ defmodule Svmm.Agents.Command do
   @format ~r/^[a-z0-9]{1,16}$/
   @mac ~r/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/
   @vm_actions [:start_vm, :reboot_vm, :pause_vm, :resume_vm]
+  @snapshot_name ~r/^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/
+  @max_description 512
 
   @doc "The actions the protocol supports."
   @spec actions() :: [action()]
@@ -412,7 +430,71 @@ defmodule Svmm.Agents.Command do
     end
   end
 
+  defp normalize(:set_autostart, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         autostart when is_boolean(autostart) <- Map.get(params, :autostart) do
+      {:ok, %{vm_uuid: uuid, autostart: autostart}}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:undefine_vm, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         require when is_boolean(require) <- Map.get(params, :require_shutoff, true),
+         {:ok, flags} <-
+           booleans(params, [:remove_nvram, :remove_snapshot_metadata, :remove_managed_save]) do
+      {:ok, Map.merge(%{vm_uuid: uuid, require_shutoff: require}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:create_snapshot, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         name when is_binary(name) <- Map.get(params, :name, ""),
+         true <- name == "" or Regex.match?(@snapshot_name, name),
+         desc when is_binary(desc) <- Map.get(params, :description, ""),
+         true <- byte_size(desc) <= @max_description,
+         kind when kind in [:internal, :external] <- Map.get(params, :kind, :internal),
+         {:ok, flags} <- booleans(params, [:memory, :quiesce]) do
+      {:ok, Map.merge(%{vm_uuid: uuid, name: name, description: desc, kind: kind}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:revert_snapshot, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         {:ok, name} <- snapshot_name(params),
+         {:ok, flags} <- booleans(params, [:start, :force]) do
+      {:ok, Map.merge(%{vm_uuid: uuid, name: name}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
+  defp normalize(:delete_snapshot, params) do
+    with {:ok, uuid} <- vm_uuid(params),
+         {:ok, name} <- snapshot_name(params),
+         {:ok, flags} <- booleans(params, [:with_children, :children_only, :metadata_only]) do
+      {:ok, Map.merge(%{vm_uuid: uuid, name: name}, flags)}
+    else
+      _ -> {:error, :invalid_params}
+    end
+  end
+
   defp normalize(:full_refresh, _params), do: {:ok, %{}}
+
+  defp snapshot_name(params) do
+    case Map.get(params, :name) do
+      name when is_binary(name) ->
+        if Regex.match?(@snapshot_name, name), do: {:ok, name}, else: {:error, :invalid_params}
+
+      _ ->
+        {:error, :invalid_params}
+    end
+  end
 
   # A new disk is an image path alone, or a volume of a pool (a new one when `size` > 0).
   defp disk_source?(pool, volume, path, size) do

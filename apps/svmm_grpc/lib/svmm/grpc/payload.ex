@@ -309,6 +309,7 @@ defmodule Svmm.Grpc.Payload do
       os: os(hw.os),
       cpu_model: hw.cpu_model,
       cpu_generation: hw.cpu_generation,
+      cpu_vendor: hw.cpu_vendor,
       cpu_count: hw.cpu_count,
       memory_bytes: hw.memory_bytes,
       nics: Enum.map(hw.nics, &nic/1)

@@ -63,6 +63,26 @@ defmodule SvmmWeb.VmLive.Show do
            delete_command: nil,
            delete_disks: []
          )
+         |> assign(
+           :snapshot_form,
+           to_form(
+             %{
+               "name" => "",
+               "description" => "",
+               "kind" => "internal",
+               "memory" => "false",
+               "quiesce" => "false"
+             },
+             as: :snapshot
+           )
+         )
+         |> assign(
+           :undefine_form,
+           to_form(
+             %{"confirm" => "", "remove_nvram" => "false", "remove_snapshot_metadata" => "false"},
+             as: :undefine
+           )
+         )
          |> stream(:commands, [])
          |> load()
          |> load_commands()}
@@ -86,7 +106,12 @@ defmodule SvmmWeb.VmLive.Show do
 
   defp other_update(%{agent_id: agent_id, params: params} = record, socket) do
     if agent_id == socket.assigns.agent_id and Map.get(params, :vm_uuid) == socket.assigns.uuid do
-      {:noreply, socket |> load_commands() |> console_result(record) |> nic_result(record)}
+      {:noreply,
+       socket
+       |> load_commands()
+       |> console_result(record)
+       |> nic_result(record)
+       |> snapshot_result(record)}
     else
       {:noreply, socket}
     end
@@ -213,6 +238,53 @@ defmodule SvmmWeb.VmLive.Show do
         {:noreply, put_flash(socket, :error, "That device is not available.")}
     end
   end
+
+  # A snapshot, autostart or undefine request: allowed to this user, valid for this VM now
+  # (`check` gets the VM and answers `:ok` or `{:error, {_, message}}`), then sent.
+  defp run_checked(socket, action, label, params, check) do
+    %{agent_id: agent_id, uuid: uuid, vm: vm} = socket.assigns
+
+    with true <- socket.assigns.operate? and not socket.assigns.removed?,
+         :ok <- check.(vm),
+         {:ok, _} <-
+           SvmmScheduler.submit(action, Map.merge(params, %{agent_id: agent_id, vm_uuid: uuid})) do
+      {:noreply, socket}
+    else
+      false ->
+        {:noreply, put_flash(socket, :error, "#{label} is not available now.")}
+
+      {:error, {_kind, message}} ->
+        {:noreply, put_flash(socket, :error, message)}
+
+      {:error, :invalid_params} ->
+        {:noreply, put_flash(socket, :error, "#{label}: the values are not valid. Check them.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, send_error(label, reason))}
+    end
+  end
+
+  # The result of these commands is told once, in a flash.
+  @snapshot_actions [
+    :create_snapshot,
+    :revert_snapshot,
+    :delete_snapshot,
+    :set_autostart,
+    :undefine_vm
+  ]
+
+  defp snapshot_result(socket, %{action: action, status: :ok}) when action in @snapshot_actions,
+    do: put_flash(socket, :info, "#{action_label(%{action: action})}: done.")
+
+  defp snapshot_result(socket, %{action: action} = record) when action in @snapshot_actions,
+    do:
+      put_flash(
+        socket,
+        :error,
+        "#{action_label(%{action: action})} failed: " <> (failure_text(record) || "no answer.")
+      )
+
+  defp snapshot_result(socket, _record), do: socket
 
   defp device_known?(_devices, nil), do: true
 
@@ -468,16 +540,103 @@ defmodule SvmmWeb.VmLive.Show do
     end
   end
 
+  def handle_event("snapshot_create", %{"snapshot" => p}, socket) do
+    params = %{
+      kind: if(p["kind"] == "external", do: :external, else: :internal),
+      name: String.trim(p["name"] || ""),
+      description: String.trim(p["description"] || ""),
+      memory: p["memory"] == "true",
+      quiesce: p["quiesce"] == "true"
+    }
+
+    socket = assign(socket, :snapshot_form, to_form(p, as: :snapshot))
+
+    run_checked(
+      socket,
+      :create_snapshot,
+      "Snapshot",
+      params,
+      &Svmm.VmActions.check_snapshot_create(&1, params)
+    )
+  end
+
+  def handle_event("snapshot_revert", %{"revert" => %{"name" => name} = p}, socket) do
+    params = %{name: name, start: p["start"] == "true", force: false}
+
+    run_checked(
+      socket,
+      :revert_snapshot,
+      "Revert",
+      params,
+      &Svmm.VmActions.check_snapshot_existing(&1, name)
+    )
+  end
+
+  def handle_event("snapshot_delete", %{"remove" => %{"name" => name} = p}, socket) do
+    params = %{name: name, with_children: p["with_children"] == "true"}
+
+    run_checked(
+      socket,
+      :delete_snapshot,
+      "Snapshot delete",
+      params,
+      &Svmm.VmActions.check_snapshot_existing(&1, name)
+    )
+  end
+
+  def handle_event("autostart", %{"autostart" => value}, socket) do
+    run_checked(
+      socket,
+      :set_autostart,
+      "Autostart",
+      %{autostart: value == "true"},
+      &Svmm.VmActions.check_autostart/1
+    )
+  end
+
+  def handle_event("undefine", %{"undefine" => p}, socket) do
+    params = %{
+      require_shutoff: true,
+      remove_nvram: p["remove_nvram"] == "true",
+      remove_snapshot_metadata: p["remove_snapshot_metadata"] == "true"
+    }
+
+    if String.trim(p["confirm"] || "") == socket.assigns.vm.name do
+      run_checked(
+        socket,
+        :undefine_vm,
+        "Remove definition",
+        params,
+        &Svmm.VmActions.check_undefine(&1, params)
+      )
+    else
+      {:noreply,
+       socket
+       |> assign(:undefine_form, to_form(p, as: :undefine))
+       |> put_flash(:error, "Type the VM's name to confirm removing its definition.")}
+    end
+  end
+
   def handle_event("ask_delete", _params, socket) do
-    if socket.assigns.vm.alive? and not socket.assigns.removed? do
+    vm = socket.assigns.vm
+
+    offline? = not (vm.alive? and not socket.assigns.removed?)
+
+    with false <- offline?,
+         :ok <- Svmm.VmActions.check_delete(vm) do
       {:noreply,
        assign(socket,
          confirm_delete?: true,
-         delete_disks: Svmm.VmActions.delete_disks(socket.assigns.vm),
+         delete_disks: Svmm.VmActions.delete_disks(vm),
          delete_form: to_form(%{}, as: :delete)
        )}
     else
-      {:noreply, put_flash(socket, :error, "The host is offline: the VM cannot be deleted now.")}
+      true ->
+        {:noreply,
+         put_flash(socket, :error, "The host is offline: the VM cannot be deleted now.")}
+
+      {:error, {_, message}} ->
+        {:noreply, put_flash(socket, :error, message)}
     end
   end
 
@@ -595,9 +754,18 @@ defmodule SvmmWeb.VmLive.Show do
     |> stream(:commands, commands, reset: true)
   end
 
+  # A snapshot name may hold spaces and dots: an element id may not.
+  defp sid(name), do: String.replace(name, ~r/[^A-Za-z0-9_-]/, "_")
+
   defp action_label(%{action: :open_console}), do: "Open console"
   defp action_label(%{action: :stop_vm, params: %{force: true}}), do: "Force off"
   defp action_label(%{action: :stop_vm}), do: "Shut down"
+
+  defp action_label(%{action: :create_snapshot}), do: "Take snapshot"
+  defp action_label(%{action: :revert_snapshot}), do: "Revert to snapshot"
+  defp action_label(%{action: :delete_snapshot}), do: "Delete snapshot"
+  defp action_label(%{action: :set_autostart}), do: "Set autostart"
+  defp action_label(%{action: :undefine_vm}), do: "Remove definition"
 
   defp action_label(%{action: action}) do
     case List.keyfind(@actions, action, 1) do
@@ -668,6 +836,8 @@ defmodule SvmmWeb.VmLive.Show do
     |> assign(:settings_rows, rows)
     |> assign(:pending_changes, Svmm.VmSettings.pending(live_xml(vm), Map.get(vm, :inactive_xml)))
     |> assign(:snapshots, Svmm.Agents.VmSnapshots.get(agent_id, vm.uuid))
+    |> assign(:snapshot_block, Svmm.VmActions.snapshot_blocker(vm, :internal))
+    |> assign(:external_block, Svmm.VmActions.snapshot_blocker(vm, :external))
   end
 
   # What the agent said about a flag; nil is "the agent did not say".
@@ -883,7 +1053,22 @@ defmodule SvmmWeb.VmLive.Show do
         </div>
         <div id="vm-autostart" class="bg-base-100 px-4 py-3">
           <dt class="text-xs text-base-content/60">Autostart</dt>
-          <dd>{tri_state(Map.get(@vm, :autostart))}</dd>
+          <dd>
+            {tri_state(Map.get(@vm, :autostart))}
+            <button
+              :if={
+                @operate? and @vm.alive? and not @removed? and Map.get(@vm, :persistent) != false and
+                  not @pending?
+              }
+              type="button"
+              id="toggle-autostart"
+              phx-click="autostart"
+              phx-value-autostart={to_string(Map.get(@vm, :autostart) != true)}
+              class="ml-2 rounded-md border border-base-300 px-2 py-0.5 text-xs hover:bg-base-200"
+            >
+              {if Map.get(@vm, :autostart) == true, do: "Turn off", else: "Turn on"}
+            </button>
+          </dd>
         </div>
         <div id="vm-persistent" class="bg-base-100 px-4 py-3">
           <dt class="text-xs text-base-content/60">Definition</dt>
@@ -1109,6 +1294,59 @@ defmodule SvmmWeb.VmLive.Show do
         >
           Snapshots (<span id="snapshots-count">{length(@snapshots)}</span>)
         </h2>
+        <p
+          :if={@snapshot_block}
+          id="snapshots-blocked"
+          class="mb-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2 text-sm"
+        >
+          {@snapshot_block}
+        </p>
+        <.form
+          :if={@operate? and @vm.alive? and not @removed?}
+          for={@snapshot_form}
+          id="snapshot-form"
+          phx-submit="snapshot_create"
+          class="mb-4 grid gap-3 rounded-xl border border-base-300 p-4 sm:grid-cols-2"
+        >
+          <.input field={@snapshot_form[:name]} type="text" label="Name (optional)" />
+          <.input field={@snapshot_form[:description]} type="text" label="Description" />
+          <.input
+            field={@snapshot_form[:kind]}
+            type="select"
+            label="Kind"
+            options={
+              [{"Internal (inside the qcow2 disks)", "internal"}] ++
+                if(@external_block, do: [], else: [{"External (overlay files)", "external"}])
+            }
+          />
+          <div class="flex flex-wrap items-end gap-4">
+            <.input
+              :if={Svmm.VmActions.running?(@vm)}
+              field={@snapshot_form[:memory]}
+              type="checkbox"
+              label="Include memory"
+            />
+            <.input field={@snapshot_form[:quiesce]} type="checkbox" label="Quiesce the guest" />
+          </div>
+          <p
+            :if={@external_block && !@snapshot_block}
+            id="external-snapshots-blocked"
+            class="text-xs text-base-content/60 sm:col-span-2"
+          >
+            External snapshots are not offered: {@external_block}
+          </p>
+          <div class="sm:col-span-2">
+            <button
+              type="submit"
+              id="take-snapshot"
+              disabled={@snapshot_block != nil or @pending?}
+              title={@snapshot_block}
+              class="rounded-md border border-primary bg-primary px-3 py-1 text-sm text-primary-content disabled:opacity-50"
+            >
+              Take snapshot
+            </button>
+          </div>
+        </.form>
         <.empty_state :if={@snapshots == []} id="snapshots-empty" message="No snapshots." />
         <div :if={@snapshots != []} class="overflow-x-auto rounded-xl border border-base-300">
           <table class="w-full text-sm" id="vm-snapshots">
@@ -1119,10 +1357,11 @@ defmodule SvmmWeb.VmLive.Show do
                 <th class="px-4 py-2">State</th>
                 <th class="px-4 py-2">Kind</th>
                 <th class="px-4 py-2">Created</th>
+                <th :if={@operate?} class="px-4 py-2">Actions</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-base-300">
-              <tr :for={s <- @snapshots} id={"snapshot-#{s.name}"}>
+              <tr :for={s <- @snapshots} id={"snapshot-#{sid(s.name)}"}>
                 <td class="px-4 py-2 font-medium">
                   {s.name}
                   <span
@@ -1140,6 +1379,77 @@ defmodule SvmmWeb.VmLive.Show do
                 <td class="px-4 py-2">{blank_text(s.kind)}</td>
                 <td class="px-4 py-2">
                   {if s.created_at, do: Format.ago(s.created_at, @now), else: "-"}
+                </td>
+                <td :if={@operate?} class="px-4 py-2">
+                  <span
+                    :if={s.kind == "external"}
+                    id={"snapshot-#{sid(s.name)}-external"}
+                    class="text-xs text-base-content/60"
+                  >
+                    managed with virsh
+                  </span>
+                  <div
+                    :if={s.kind != "external" and @vm.alive? and not @removed?}
+                    class="flex flex-wrap items-center gap-2"
+                  >
+                    <.form
+                      for={to_form(%{"name" => s.name, "start" => "false"}, as: :revert)}
+                      id={"revert-#{sid(s.name)}"}
+                      phx-submit="snapshot_revert"
+                      class="flex items-center gap-2"
+                    >
+                      <input type="hidden" name="revert[name]" value={s.name} />
+                      <input type="hidden" name="revert[start]" value="false" />
+                      <label class="flex items-center gap-1 text-xs">
+                        <input
+                          type="checkbox"
+                          name="revert[start]"
+                          value="true"
+                          id={"revert-#{sid(s.name)}-start"}
+                        /> start
+                      </label>
+                      <button
+                        type="submit"
+                        id={"revert-#{sid(s.name)}-button"}
+                        disabled={@snapshot_block != nil or @pending?}
+                        title={@snapshot_block}
+                        data-confirm={"Revert to #{s.name}? The VM's current state and any unsaved data are lost."}
+                        class="rounded-md border border-warning/50 px-2 py-0.5 text-xs hover:bg-warning/10 disabled:opacity-50"
+                      >
+                        Revert
+                      </button>
+                    </.form>
+                    <.form
+                      for={to_form(%{"name" => s.name, "with_children" => "false"}, as: :remove)}
+                      id={"delete-snapshot-#{sid(s.name)}"}
+                      phx-submit="snapshot_delete"
+                      class="flex items-center gap-2"
+                    >
+                      <input type="hidden" name="remove[name]" value={s.name} />
+                      <input type="hidden" name="remove[with_children]" value="false" />
+                      <label
+                        :if={Enum.any?(@snapshots, &(&1.parent == s.name))}
+                        class="flex items-center gap-1 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          name="remove[with_children]"
+                          value="true"
+                          id={"delete-snapshot-#{sid(s.name)}-children"}
+                        /> with children
+                      </label>
+                      <button
+                        type="submit"
+                        id={"delete-snapshot-#{sid(s.name)}-button"}
+                        disabled={@snapshot_block != nil or @pending?}
+                        title={@snapshot_block}
+                        data-confirm={"Delete the snapshot #{s.name}? It cannot be recovered."}
+                        class="rounded-md border border-error/50 px-2 py-0.5 text-xs text-error hover:bg-error/10 disabled:opacity-50"
+                      >
+                        Delete
+                      </button>
+                    </.form>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -1395,6 +1705,58 @@ defmodule SvmmWeb.VmLive.Show do
           The agent did not report any XML for this VM.
         </p>
       </section>
+
+      <details
+        :if={@operate? and @vm.alive? and not @removed?}
+        id="vm-advanced"
+        phx-mounted={JS.ignore_attributes(["open"])}
+        class="mt-8 rounded-xl border border-error/30 p-4"
+      >
+        <summary class="cursor-pointer text-sm font-semibold">Advanced</summary>
+        <div class="mt-3 text-sm">
+          <h3 class="font-medium">Remove definition (undefine)</h3>
+          <p class="mt-1 text-base-content/70">
+            Removes the VM from libvirt only: its disks and files stay on the host, and SVMM
+            forgets the VM. It cannot be started again until it is defined anew. To delete the
+            VM and its disks use Delete. The VM must be shut off.
+          </p>
+          <.form
+            for={@undefine_form}
+            id="undefine-form"
+            phx-submit="undefine"
+            class="mt-3 grid gap-3 sm:grid-cols-2"
+          >
+            <.input
+              field={@undefine_form[:confirm]}
+              type="text"
+              label={"Type #{@vm.name} to confirm"}
+              autocomplete="off"
+            />
+            <div class="flex flex-wrap items-end gap-4">
+              <.input field={@undefine_form[:remove_nvram]} type="checkbox" label="Remove NVRAM" />
+              <.input
+                field={@undefine_form[:remove_snapshot_metadata]}
+                type="checkbox"
+                label="Remove snapshot metadata"
+              />
+            </div>
+            <div class="sm:col-span-2">
+              <button
+                type="submit"
+                id="undefine-vm"
+                disabled={@pending? or @vm.effective_state != :shutoff}
+                data-confirm={"Remove the definition of #{@vm.name}? The VM disappears from libvirt; its disks stay."}
+                class="rounded-md border border-error/50 px-3 py-1 text-sm text-error hover:bg-error/10 disabled:opacity-50"
+              >
+                Remove definition
+              </button>
+              <span :if={@vm.effective_state != :shutoff} class="ml-2 text-xs text-base-content/60">
+                Shut the VM off first.
+              </span>
+            </div>
+          </.form>
+        </div>
+      </details>
     </Layouts.app>
     """
   end

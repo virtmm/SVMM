@@ -104,6 +104,7 @@ defmodule Svmm.AdoptionTest do
       state: Keyword.get(opts, :state, :shutoff),
       vcpus: 1,
       memory_bytes: 1024,
+      snapshot_count: Keyword.get(opts, :snapshots, 0),
       xml: xml
     })
   end
@@ -174,5 +175,29 @@ defmodule Svmm.AdoptionTest do
     assert %{adopt: [], held: []} = Adoption.plan(h)
 
     assert {:ok, %{adopted: 0, held: []}} = Inventory.import_host(h, c.id, adopt: false)
+  end
+
+  test "a VM with snapshots is held only when the cluster has other hosts", %{
+    tag: tag,
+    cluster: c
+  } do
+    {a, ha} = host(tag, "a", pool_type: "netfs")
+    vm(a, "snap-#{tag}", snapshots: 2)
+    vm(a, "plain-#{tag}")
+    :ok = Inventory.assign_host(ha, c.id)
+
+    # Alone in its cluster, nothing could need to move.
+    assert %{adopt: adopt, held: []} = Adoption.plan(ha)
+    assert length(adopt) == 2
+
+    {_b, hb} = host(tag, "b", pool_type: "netfs")
+    :ok = Inventory.assign_host(hb, c.id)
+
+    assert %{adopt: [%{uuid: "plain-" <> _}], held: [%{name: name, reasons: reasons}]} =
+             Adoption.plan(ha)
+
+    assert name == "snap-#{tag}"
+    assert :has_snapshots in reasons
+    assert Adoption.reason_text(:has_snapshots) =~ "snapshots"
   end
 end

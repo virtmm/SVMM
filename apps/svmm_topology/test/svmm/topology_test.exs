@@ -34,6 +34,7 @@ defmodule Svmm.TopologyTest do
             os: %{name: "linux", version: "Fedora 42", kernel: "6.14"},
             cpu_model: "EPYC",
             cpu_generation: "EPYC-Rome",
+            cpu_vendor: "AMD",
             cpu_count: 16,
             memory_bytes: 64 * 1024 * 1024 * 1024,
             nics: [%{name: "eno1", mac: "aa:bb", link_up: true, addresses: ["10.0.0.2/24"]}]
@@ -83,7 +84,12 @@ defmodule Svmm.TopologyTest do
       :ok = Topology.register("sys", registration("hp", :system, richer()), @now)
       :ok = Topology.register("ses", registration("hp", :session, poorer()), @now)
 
-      assert %{cpu_count: 16, cpu_generation: "EPYC-Rome", capabilities: %{domain: %{uefi: true}}} =
+      assert %{
+               cpu_count: 16,
+               cpu_generation: "EPYC-Rome",
+               cpu_vendor: "AMD",
+               capabilities: %{domain: %{uefi: true}}
+             } =
                Topology.get_host("hp")
 
       # The session connection is still recorded, on the same host.

@@ -30,6 +30,9 @@ defmodule SvmmWeb.API.FallbackController do
     )
   end
 
+  def call(conn, {:error, {:conflict, message}}) when is_binary(message),
+    do: error(conn, 409, "invalid_state", message)
+
   def call(conn, {:error, :not_empty}),
     do: error(conn, 409, "not_empty", "Still has hosts: move them first.")
 

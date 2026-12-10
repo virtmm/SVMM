@@ -108,6 +108,52 @@ defmodule Svmm.ClusterCompatTest do
              [host("a"), intel] |> ClusterCompat.check() |> Enum.filter(&(&1.severity == :error))
   end
 
+  test "the CPU vendor the agent reported wins over the model; the model is only a fallback" do
+    reported = host("b", %{}, %{cpu_vendor: "AMD", cpu_model: "x86_64"})
+
+    assert [] =
+             [host("a", %{}, %{cpu_vendor: "AMD", cpu_model: "EPYC"}), reported]
+             |> ClusterCompat.check()
+             |> Enum.filter(&(&1.subject == "CPU vendor"))
+
+    # The reported vendor decides even when the model says otherwise.
+    assert [%{subject: "CPU vendor"}] =
+             [
+               host("a", %{}, %{cpu_vendor: "AMD"}),
+               host("b", %{}, %{cpu_vendor: "GenuineIntel", cpu_model: "AMD EPYC"})
+             ]
+             |> ClusterCompat.check()
+             |> Enum.filter(&(&1.subject == "CPU vendor"))
+
+    # GenuineIntel and Intel are the same vendor.
+    assert [] =
+             [
+               host("a", %{}, %{cpu_vendor: "GenuineIntel"}),
+               host("b", %{}, %{cpu_vendor: "intel"})
+             ]
+             |> ClusterCompat.check()
+             |> Enum.filter(&(&1.subject == "CPU vendor"))
+  end
+
+  test "without a reported vendor the model gives it only when it names one" do
+    vendor = fn model ->
+      [
+        host("a", %{}, %{cpu_vendor: "", cpu_model: model}),
+        host("b", %{}, %{cpu_vendor: "", cpu_model: "Intel Xeon"})
+      ]
+      |> ClusterCompat.check()
+      |> Enum.filter(&(&1.subject == "CPU vendor"))
+    end
+
+    assert [%{subject: "CPU vendor"}] = vendor.("AMD EPYC 7302")
+    assert [] = vendor.("Intel(R) Xeon(R) Gold 6338")
+
+    # An architecture says nothing about the maker: unknown is not a difference.
+    for arch <- ["x86_64", "aarch64", "i686", ""] do
+      assert [] = vendor.(arch)
+    end
+  end
+
   test "a feature the agent did not describe is not guessed at" do
     no_domain = host("b", %{domain: nil})
     assert ClusterCompat.check([host("a"), no_domain]) == []
