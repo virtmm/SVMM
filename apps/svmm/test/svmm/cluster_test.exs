@@ -1,13 +1,14 @@
 defmodule Svmm.ClusterTest do
   use ExUnit.Case, async: false
 
-  # wait_boot: booting a peer BEAM can exceed the 15s default on a loaded machine.
+  # wait_boot: booting a peer BEAM can exceed the 15s default on a loaded machine; kept below the
+  # 60s test timeout so that a peer that never starts reports why, not a bare timeout.
   # shutdown: :halt skips the graceful-disconnect wait that otherwise costs ~10s per stop.
   @peer_opts %{
     connection: :standard,
     host: ~c"127.0.0.1",
     longnames: true,
-    wait_boot: 60_000,
+    wait_boot: 30_000,
     shutdown: :halt
   }
 
