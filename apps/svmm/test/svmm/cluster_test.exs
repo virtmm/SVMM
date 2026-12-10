@@ -5,7 +5,6 @@ defmodule Svmm.ClusterTest do
   # 60s test timeout so that a peer that never starts reports why, not a bare timeout.
   # shutdown: :halt skips the graceful-disconnect wait that otherwise costs ~10s per stop.
   @peer_opts %{
-    connection: :standard,
     host: ~c"127.0.0.1",
     longnames: true,
     wait_boot: 30_000,
