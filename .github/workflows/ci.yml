@@ -20,6 +20,9 @@ jobs:
           key: mix-${{ runner.os }}-${{ hashFiles('mix.lock') }}
           restore-keys: mix-${{ runner.os }}-
       - run: mix deps.get
+      # Distributed Erlang needs epmd; Node.start/2 at run time does not start it, and the
+      # cluster test starts a second node. A developer machine has it running already.
+      - run: epmd -daemon
       - run: mix format --check-formatted
       # Compiles with warnings as errors, then runs the tests of every app.
       - run: mix precommit
