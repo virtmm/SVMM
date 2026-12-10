@@ -124,7 +124,8 @@ defmodule Svmm.VmActions do
 
     with :ok <- online(vm),
          :ok <- snapshot_gate(vm, kind),
-         :ok <- memory_only_running(vm, Map.get(params, :memory, false)) do
+         :ok <- memory_only_running(vm, Map.get(params, :memory, false)),
+         :ok <- internal_running_needs_memory(vm, kind, Map.get(params, :memory, false)) do
       internal_disks(vm, kind)
     end
   end
@@ -230,6 +231,19 @@ defmodule Svmm.VmActions do
   end
 
   defp memory_only_running(_vm, _), do: :ok
+
+  # libvirt cannot take an internal snapshot of a running VM without its memory (real libvirt: "an
+  # internal snapshot of a running VM includes its memory"): say so before asking the agent.
+  defp internal_running_needs_memory(vm, :internal, false) do
+    if vm.effective_state in @running,
+      do:
+        {:error,
+         {:conflict,
+          "An internal snapshot of a running VM includes its memory: ask for memory, or shut the VM down first, or take an external snapshot."}},
+      else: :ok
+  end
+
+  defp internal_running_needs_memory(_vm, _kind, _memory), do: :ok
 
   # An internal snapshot is stored in the qcow2 image itself: a raw disk cannot hold it.
   defp internal_disks(vm, :external),

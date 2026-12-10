@@ -9,7 +9,7 @@ copy its text. *(new)* means the spec itself says Cockpit does not have it.
 Ordered; the detail is in the sections below.
 
 1. **Commit the documentation** of 2026-12-10 (wiki pages Storage and SAP workloads, Developer guide, READMEs, TODO) and the removal of the diagnostic CI step. The CI fix, the proto v0.3.0 pins and the LiveView security update are committed and green.
-2. **Update the lab** (server and agent are behind: shared-storage checks, tuning, libvirt 12010 bindings, LiveView) and try the new libvirt bindings against the real libvirt there. First real snapshot only on a VM that is named disposable.
+2. **Lab** (updated 2026-12-10 to `8fbcba3`, agent `5daf46c`, proto v0.3.0, libvirt bindings 12010): the real agents run the new build, the host profile captured with it is identical to the one before except live values, and the UI pages load. Still to do there: the first real snapshot, only on a VM named disposable; NFS and iSCSI pools (the lab has none).
 3. **Pass `tuning` through the server** (`Svmm.Agents.VmSpec`, encoder, REST `POST /vms`, create form, `docs/rest_api.yaml`) so the SAP settings are reachable. Then: the agent reports whether `vhostmd` runs, and the scheduler keeps a vhostmd VM off a host without it (section 6).
 4. **NFS and upload** (section 4): default volume format by pool type, NFS owner/group/mode in `create_pool`, timeouts on pool operations, download from a URL, the streamed upload tunnel (proto v0.4.0), iSCSI pools and block disks; test on real NFS and iSCSI (not done: the lab has none). The setup is documented in the wiki page *Storage*.
 5. **SAP profile and placement** (section 6): capability gates (IOMMU, VFIO, huge pages configured, TuneD), exclusive CPU and device accounting, pinned versus cluster-managed workloads, the SAP profile in the create form.
@@ -52,7 +52,7 @@ Documentation: the wiki pages *Storage*, *SAP workloads* and the CI and release 
 - [ ] "Changes pending" indicator with shutdown-and-restart action *(spec: `vm.md` §6.8)*
 - [~] Snapshots: listed (`vm_snapshots` event, VM page and REST `snapshots`); create, revert and delete are done (§21.28) *(spec: `vm.md` §8)*
 - [x] Create VM button on the host page (host preselected)
-- [x] Create VM from options (x86_64 and aarch64 hosts): ISO path on the host, PXE, existing disk image or none; new qcow2/raw disk made through the libvirt storage API; scheduler picks the host; UI at `/vms/new` with Options and XML tabs. not tried against a real libvirt yet *(spec: `vm.md` §10)*
+- [x] Create VM from options (x86_64 and aarch64 hosts): ISO path on the host, PXE, existing disk image or none; new qcow2/raw disk made through the libvirt storage API; scheduler picks the host; UI at `/vms/new` with Options and XML tabs. tried on the real lab host (session connection, 2026-12-10): a qcow2 VM was created and ran; system connection and PXE not tried *(spec: `vm.md` §10)*
 - [ ] Create VM from a URL (download), cloud image, disk size and format choices beyond qcow2/raw
 - [ ] Cloud-init install (agent builds the seed), OS auto-detect from osinfo-db XML; unattended OS install is a later decision *(spec: `vm.md` §10.3, §10.6)*
 - [x] Agent builds domain XML itself with `libvirtxml` (`internal/domainxml`); no `virt-install`, `virt-clone` or `virt-xml`, no Python on hosts *(decided)*
@@ -101,7 +101,7 @@ Documentation: the wiki pages *Storage*, *SAP workloads* and the CI and release 
 - [x] Cluster networks and storage views: `/clusters/:id` lists every network and pool of the cluster with what each host has (`Svmm.ClusterResources`, REST `GET /clusters/:id/resources`)
 - [~] Pool capacity alerts (host page and cluster checks) and over-commit warning for thin images (volumes already listed add up to more than the pool; a pool nobody opened is not judged); per-VM disk I/O in the usage report is not done
 - [ ] More pool types: LVM, iSCSI, Ceph RBD, ZFS, disk; pool `build`
-- [x] VM snapshots: take (internal or external, memory, quiesce), revert and delete (internal only) on the VM page and REST, with early checks and the capability gates (§21.28); not tried against a real libvirt. External revert and delete are not done
+- [x] VM snapshots: take (internal or external, memory, quiesce), revert and delete (internal only) on the VM page and REST, with early checks and the capability gates (§21.28); tried on the real lab host (session connection, 2026-12-10): an external and an internal snapshot were taken; revert and delete were not tried there. It found that libvirt refuses an internal snapshot of a running VM without memory, now refused early by the server too. External revert and delete are not done
 - [ ] VM backup: full and incremental through the libvirt backup API
 - [x] CD-ROM insert and eject (`change_media`, VM page; not tried against a real libvirt) *(spec: `storage.md` §4.5)*
 - [ ] Host device passthrough add/remove *(spec: `vm.md` §9.5)*

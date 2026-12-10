@@ -1405,7 +1405,14 @@ defmodule SvmmWeb.APITest do
       path = vm_path(ctx) <> "/snapshots"
 
       # The VM of the setup has a disk without a qcow2 driver: raw, so no internal snapshot.
+      # A running VM: an internal snapshot needs its memory, and says so before the disks.
       body = json_response(call(conn, :post, path, secret, %{"name" => "s1"}), 409)
+      assert body["error"]["code"] == "invalid_state"
+      assert body["error"]["message"] =~ "includes its memory"
+
+      body =
+        json_response(call(conn, :post, path, secret, %{"name" => "s1", "memory" => true}), 409)
+
       assert body["error"]["code"] == "invalid_state"
       assert body["error"]["message"] =~ "qcow2"
       refute_received {:sent, _, %{action: :create_snapshot}}
@@ -1577,7 +1584,10 @@ defmodule SvmmWeb.APITest do
         assert call(conn, method, other, op, %{"autostart" => true}).status == 404
       end
 
-      assert call(conn, :post, vm_path(ctx) <> "/snapshots", op, %{"name" => "audited"}).status ==
+      assert call(conn, :post, vm_path(ctx) <> "/snapshots", op, %{
+               "name" => "audited",
+               "memory" => true
+             }).status ==
                202
 
       entries = json_response(call(conn, :get, "/api/v1/audit?action=vm.snapshot", admin), 200)
