@@ -18,6 +18,8 @@ defmodule Svmm.Inventory do
   @type vm_view :: map()
 
   defdelegate create_cluster(name), to: Topology
+  defdelegate create_cluster(name, opts), to: Topology
+  defdelegate require_vhostmd?(cluster), to: Topology
   defdelegate rename_cluster(id, name), to: Topology
   defdelegate delete_cluster(id), to: Topology
   defdelegate get_cluster(id), to: Topology
@@ -41,9 +43,9 @@ defmodule Svmm.Inventory do
 
   def assign_host(host_uuid, cluster_id) do
     with %{} = host <- get_host(host_uuid),
-         %{} <- get_cluster(cluster_id) || {:error, :cluster_not_found},
+         %{} = cluster <- get_cluster(cluster_id) || {:error, :cluster_not_found},
          members = Enum.filter(list_hosts(), &(&1.cluster_id == cluster_id)),
-         :ok <- compatible(host, members) do
+         :ok <- compatible(host, members, require_vhostmd: require_vhostmd?(cluster)) do
       Topology.assign_host(host_uuid, cluster_id)
     else
       nil -> {:error, :host_not_found}
@@ -81,8 +83,30 @@ defmodule Svmm.Inventory do
     end
   end
 
-  defp compatible(host, members) do
-    case Svmm.ClusterCompat.join(host, members) do
+  @doc """
+  Turns the vhostmd requirement of a cluster on or off. Off is always allowed. On is allowed
+  only when every host of the cluster has vhostmd working: otherwise
+  `{:error, {:requirement, findings}}`, one finding for each host that lacks it, and nothing
+  changes. A host whose agent does not report vhostmd is not counted against the cluster, as
+  when a host joins.
+  """
+  @spec set_cluster_vhostmd(String.t(), boolean()) ::
+          {:ok, Svmm.Topology.Cluster.t()} | {:error, :not_found | {:requirement, [map()]}}
+  def set_cluster_vhostmd(id, true) do
+    with %{} <- get_cluster(id) || {:error, :not_found},
+         members = Enum.filter(list_hosts(), &(&1.cluster_id == id)),
+         [] <- Svmm.ClusterCompat.requirement_findings(members) do
+      Topology.put_require_vhostmd(id, true)
+    else
+      {:error, _} = error -> error
+      findings when is_list(findings) -> {:error, {:requirement, findings}}
+    end
+  end
+
+  def set_cluster_vhostmd(id, false), do: Topology.put_require_vhostmd(id, false)
+
+  defp compatible(host, members, opts) do
+    case Svmm.ClusterCompat.join(host, members, opts) do
       :ok -> :ok
       {:error, findings} -> {:error, {:incompatible, findings}}
     end

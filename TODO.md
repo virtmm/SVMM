@@ -90,6 +90,7 @@ Documentation: the wiki pages *Storage*, *SAP workloads* and the CI and release 
 - [x] Show number of hosts, CPU, memory available on each host (`/hosts`, `/hosts/:uuid`)
 - [x] Show Keepalive state (alive/offline from `last_seen`, see `docs/inventory-views.md`)
 - [x] Show XML of the VM (`/vms/:agent_id/:uuid`)
+- [x] The vhostmd requirement is a setting of the cluster (`require_vhostmd`, on by default; REST create and PATCH, a checkbox and a button in the web UI): a cluster of hosts that do not run SAP workloads can be made without it, and turned on later only when every host has vhostmd ready (tested with mocks and over REST and LiveView; not on a real host without vhostmd yet)
 - [x] Show running VM CPU and memory usage in UI (bars on the VM page, CPU column in the list) *(spec: `vm.md` §7)*
 - [ ] **Relationship views (design: `docs/inventory-views.md` §13).** Today every page lists its own objects and links to the next; nothing shows how they connect or what depends on what:
   - [ ] A map per cluster: hosts with their VMs, the pools each host mounts (a shared pool shown once, joined to every host that has it), the networks and bridges, and the problems the cluster checks found drawn on the edge they concern (a pool missing on one host, a network that differs)
