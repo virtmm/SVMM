@@ -18,7 +18,7 @@ defmodule SvmmWeb.ScopeController do
         id -> put_session(conn, UserAuth.cluster_key(), id)
       end
 
-    redirect(conn, to: return_path(params))
+    redirect_back(conn, params)
   end
 
   def update(conn, params), do: delete(conn, params)
@@ -30,9 +30,20 @@ defmodule SvmmWeb.ScopeController do
     |> redirect(to: return_path(params))
   end
 
-  # Only a path of this server: `//host` and `/\host` would leave it.
+  # Phoenix refuses some paths itself (an ArgumentError, which would be a 500): go home instead.
+  defp redirect_back(conn, params) do
+    redirect(conn, to: return_path(params))
+  rescue
+    ArgumentError -> redirect(conn, to: ~p"/")
+  end
+
+  # Only a path of this server. `//host` and `/\host` would leave it, and so would a path with a
+  # control character (a tab or a line feed): browsers drop them from a Location, so `/<tab>/host`
+  # becomes `//host`. Such a path is refused anywhere, not only at the start.
   defp return_path(%{"return_to" => "/" <> rest = path}) do
-    if String.starts_with?(rest, ["/", "\\"]), do: ~p"/", else: path
+    if String.starts_with?(rest, ["/", "\\"]) or String.match?(path, ~r/[\x00-\x1f\x7f]/),
+      do: ~p"/",
+      else: path
   end
 
   defp return_path(_params), do: ~p"/"

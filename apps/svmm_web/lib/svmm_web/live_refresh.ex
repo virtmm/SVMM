@@ -50,7 +50,9 @@ defmodule SvmmWeb.LiveRefresh do
   end
 
   defp handle_info(:reload, socket) do
-    socket = if socket.assigns.reload_pending == :page, do: socket, else: load_tree(socket)
+    socket =
+      if socket.assigns.reload_pending == :page, do: socket, else: reload_all(socket)
+
     {:cont, assign(socket, :reload_pending, nil)}
   end
 
@@ -78,6 +80,26 @@ defmodule SvmmWeb.LiveRefresh do
         socket
     end
   end
+
+  # A full reload (a topology change or the tick) also looks again at what can have changed under
+  # the page: the picked cluster (deleted, or no longer visible) and the agents of a host (one
+  # registered, was bound or moved away).
+  defp reload_all(socket) do
+    socket
+    |> revalidate_scope()
+    |> follow_agents(socket.assigns.tree_selection)
+    |> load_tree()
+  end
+
+  defp revalidate_scope(
+         %{assigns: %{current_scope: %SvmmWeb.Scope{cluster_id: id} = scope}} = socket
+       )
+       when is_binary(id) do
+    fresh = SvmmWeb.Scope.new(scope.user, id)
+    if fresh.cluster_id == id, do: socket, else: assign(socket, :current_scope, fresh)
+  end
+
+  defp revalidate_scope(socket), do: socket
 
   # The agents whose routine reports the page shows: the VM's, or those of the host.
   defp agents_of(%{type: :vm, agent_id: agent_id}), do: [agent_id]
@@ -138,10 +160,39 @@ defmodule SvmmWeb.LiveRefresh do
         _ -> nil
       end
 
-    {:cont,
-     socket
-     |> assign(:tree_selection, selection)
-     |> assign(:current_path, if(query, do: "#{path}?#{query}", else: path || "/"))
-     |> follow_agents(selection)}
+    current_path = if(query, do: "#{path}?#{query}", else: path || "/")
+
+    socket =
+      socket
+      |> assign(:tree_selection, selection)
+      |> assign(:current_path, current_path)
+      |> follow_agents(selection)
+
+    if foreign_cluster?(socket, selection),
+      # A live navigation does not pass the plug that drops the pick: ask for the page again.
+      do: {:halt, Phoenix.LiveView.redirect(socket, to: current_path)},
+      else: {:cont, socket}
   end
+
+  # A host or VM page of a cluster other than the picked one, which the user may see. Only once
+  # connected: the first render already went through `SvmmWeb.Plugs.ScopeFromUrl`.
+  @doc false
+  @spec foreign_cluster?(Phoenix.LiveView.Socket.t(), map() | nil) :: boolean()
+  def foreign_cluster?(socket, selection) do
+    with true <- connected?(socket),
+         %SvmmWeb.Scope{cluster_id: picked, principal: principal} when is_binary(picked) <-
+           socket.assigns[:current_scope],
+         %{cluster_id: cluster_id} <- target(selection) do
+      cluster_id != picked and Svmm.Auth.Policy.sees_cluster?(principal, cluster_id)
+    else
+      _ -> false
+    end
+  end
+
+  defp target(%{type: :host, id: uuid}), do: Svmm.Inventory.get_host(uuid)
+
+  defp target(%{type: :vm, agent_id: agent_id, id: uuid}),
+    do: Svmm.Inventory.get_vm(agent_id, uuid)
+
+  defp target(_selection), do: nil
 end

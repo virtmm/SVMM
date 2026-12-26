@@ -115,6 +115,10 @@ defmodule SvmmWeb.ClusterScopeTest do
     end
 
     test "the page to return to must be a path of this server", %{conn: conn, a: a} do
+      # A control character is dropped by browsers: `/<tab>/evil` would become `//evil`.
+      assert redirected_to(pick(conn, a, "/\t/evil.example/x")) == "/"
+      assert redirected_to(pick(conn, a, "/%09/evil.example/x")) == "/"
+      assert redirected_to(pick(conn, a, "/vms\nSet-Cookie: x=1")) == "/"
       assert redirected_to(pick(conn, a, "//evil.example/x")) == "/"
       assert redirected_to(pick(conn, a, "https://evil.example")) == "/"
       assert redirected_to(pick(conn, a, "/\\evil.example")) == "/"
@@ -126,6 +130,97 @@ defmodule SvmmWeb.ClusterScopeTest do
       {:ok, _view, html} = live(recycle(conn), ~p"/vms")
       refute html =~ two.name
       refute has_element?(live_view_of(conn), "#scope-active")
+    end
+  end
+
+  describe "the pick under a page" do
+    test "the networks page lists the VMs of the picked cluster only",
+         %{conn: conn, a: a, one: one, two: two} do
+      {:ok, _view, all} = live(conn, ~p"/networks")
+      assert all =~ one.name and all =~ two.name
+
+      {:ok, _view, html} = live(recycle(pick(conn, a)), ~p"/networks")
+      assert html =~ one.name
+      refute html =~ two.name
+    end
+
+    test "a deleted cluster that was picked is no pick any more", %{conn: conn} do
+      {:ok, empty} = Inventory.create_cluster("scope-empty")
+      {:ok, view, _} = live(recycle(pick(conn, empty)), ~p"/vms")
+      assert has_element?(view, "#scope-active")
+
+      :ok = Inventory.delete_cluster(empty.id)
+      send(view.pid, :tick)
+      send(view.pid, :reload)
+
+      refute has_element?(view, "#scope-active")
+      assert :sys.get_state(view.pid).socket.assigns.current_scope.cluster_id == nil
+    end
+
+    test "a full reload follows the agents of an open host page", %{conn: conn, one: one} do
+      {:ok, view, _} = live(conn, ~p"/hosts/#{one.host}")
+      assert :sys.get_state(view.pid).socket.assigns.routine_agents == [one.agent]
+
+      # An agent that is gone is dropped, one that is missing is added.
+      :ok = Phoenix.PubSub.subscribe(Svmm.PubSub, Svmm.Agents.Ingress.agent_topic("ghost"))
+
+      :sys.replace_state(view.pid, fn state ->
+        put_in(state.socket, Phoenix.Component.assign(state.socket, :routine_agents, ["ghost"]))
+      end)
+
+      send(view.pid, :tick)
+      send(view.pid, :reload)
+      render(view)
+      assert :sys.get_state(view.pid).socket.assigns.routine_agents == [one.agent]
+    end
+
+    test "a user cannot learn that a host exists in a cluster they may not see",
+         %{conn: conn, a: a, two: two} do
+      %{conn: viewer} = log_in_as(conn, ["viewer"], [a.id])
+      viewer = pick(viewer, a)
+
+      # The forbidden host, and one that does not exist, leave the pick alone alike.
+      for host <- [two.host, "no-such-host"] do
+        denied = get(recycle(viewer), ~p"/hosts/#{host}")
+        assert denied.status in [200, 302]
+        {:ok, view, _} = live(recycle(denied), ~p"/vms")
+        assert has_element?(view, "#scope-bar[data-scope=cluster]"), host
+      end
+    end
+
+    test "a live navigation to a host of another cluster asks for the page over HTTP",
+         %{a: a, one: one, two: two} do
+      admin = %{username: "root", roles: ["admin"], clusters: []}
+
+      socket = fn scope ->
+        %Phoenix.LiveView.Socket{
+          transport_pid: self(),
+          assigns: %{__changed__: %{}, current_scope: scope}
+        }
+      end
+
+      host = fn h -> %{type: :host, id: h.host} end
+      vm = fn v -> %{type: :vm, id: v.uuid, agent_id: v.agent} end
+
+      picked = socket.(Scope.new(admin, a.id))
+      # Another cluster's host or VM: yes (the page then drops the pick). Its own: no.
+      assert SvmmWeb.LiveRefresh.foreign_cluster?(picked, host.(two))
+      assert SvmmWeb.LiveRefresh.foreign_cluster?(picked, vm.(two))
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(picked, host.(one))
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(picked, vm.(one))
+      # Nothing to leave without a pick, on a page that is not a host or VM, or for a host that
+      # does not exist.
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(socket.(Scope.new(admin)), host.(two))
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(picked, %{type: :cluster, id: a.id})
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(picked, nil)
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(picked, %{type: :host, id: "no-such-host"})
+
+      # Not on the first render: the plug has seen it, and a redirect there would loop.
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(%{picked | transport_pid: nil}, host.(two))
+
+      # A user who may not see the other cluster is not told that the host exists.
+      viewer = %{username: "ann", roles: ["viewer"], clusters: [a.id]}
+      refute SvmmWeb.LiveRefresh.foreign_cluster?(socket.(Scope.new(viewer, a.id)), host.(two))
     end
   end
 

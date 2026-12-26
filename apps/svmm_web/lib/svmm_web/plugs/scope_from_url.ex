@@ -22,12 +22,20 @@ defmodule SvmmWeb.Plugs.ScopeFromUrl do
 
     with picked when is_binary(picked) <- get_session(conn, key),
          %{cluster_id: cluster_id} <- target(conn),
-         true <- cluster_id != picked do
+         true <- cluster_id != picked,
+         true <- visible?(conn, cluster_id) do
       delete_session(conn, key)
     else
       _ -> conn
     end
   end
+
+  # Only for a cluster the user may see: for any other the page is refused anyway, and the pick
+  # must not tell whether such a host or VM exists.
+  defp visible?(%Plug.Conn{assigns: %{current_user: %{} = user}}, cluster_id),
+    do: Svmm.Auth.Policy.sees_cluster?(Svmm.Auth.Policy.principal(user), cluster_id)
+
+  defp visible?(_conn, _cluster_id), do: false
 
   # The host or VM the page is about, from the route.
   defp target(%Plug.Conn{path_params: %{"agent_id" => agent_id, "uuid" => uuid}}),
