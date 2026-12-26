@@ -134,6 +134,21 @@ defmodule SvmmWeb.ClusterVhostmdTest do
       assert call(conn, :patch, "/api/v1/clusters/#{c.id}", t, %{}).status == 422
     end
 
+    test "a refused change renames nothing", %{conn: conn, admin_token: t, n: n} do
+      {:ok, c} = Inventory.create_cluster("vh-keep-#{n}", require_vhostmd: false)
+      :ok = Inventory.assign_host(host(n, false), c.id)
+
+      body = %{"name" => "vh-new-#{n}", "require_vhostmd" => true}
+      assert call(conn, :patch, "/api/v1/clusters/#{c.id}", t, body).status == 409
+      assert Inventory.get_cluster(c.id).name == "vh-keep-#{n}"
+
+      # A name that is taken changes nothing either, the setting included.
+      {:ok, _other} = Inventory.create_cluster("vh-taken-#{n}")
+      body = %{"name" => "vh-taken-#{n}", "require_vhostmd" => true}
+      assert call(conn, :patch, "/api/v1/clusters/#{c.id}", t, body).status in [409, 422]
+      refute Inventory.require_vhostmd?(Inventory.get_cluster(c.id))
+    end
+
     test "only an administrator changes it", %{conn: conn, viewer_token: v, n: n} do
       {:ok, c} = Inventory.create_cluster("vh-admin-only-#{n}")
 
@@ -210,6 +225,16 @@ defmodule SvmmWeb.ClusterVhostmdTest do
       assert has_element?(view, "option[value='#{missing}'][disabled]")
       assert has_element?(view, "option[value='#{ready}']")
       refute has_element?(view, "option[value='#{ready}'][disabled]")
+    end
+
+    test "deleting the cluster under an open page sends one away", %{conn: conn, n: n} do
+      {:ok, c} = Inventory.create_cluster("ui-gone-#{n}")
+      {:ok, view, _} = live(conn, ~p"/clusters/#{c.id}")
+
+      :ok = Inventory.delete_cluster(c.id)
+      send(view.pid, :reload)
+
+      assert_redirect(view, ~p"/clusters")
     end
 
     test "the Default cluster has no such setting", %{conn: conn} do

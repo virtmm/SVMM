@@ -73,6 +73,13 @@ defmodule Svmm.Topology do
     end
   end
 
+  @doc "Checks a new cluster name (not blank, not taken by another cluster) without writing."
+  @spec validate_cluster_name(String.t(), String.t() | nil) ::
+          :ok | {:error, :blank_name | :duplicate_name}
+  def validate_cluster_name(name, id) do
+    with {:ok, _} <- validate_name(name, id), do: :ok
+  end
+
   @spec rename_cluster(String.t(), String.t()) ::
           {:ok, Cluster.t()} | {:error, :not_found | :blank_name | :duplicate_name}
   def rename_cluster(id, name) do

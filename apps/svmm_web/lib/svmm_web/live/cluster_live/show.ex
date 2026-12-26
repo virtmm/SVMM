@@ -135,6 +135,12 @@ defmodule SvmmWeb.ClusterLive.Show do
   end
 
   defp load(socket) do
+    if Inventory.get_cluster(socket.assigns.cluster.id),
+      do: load_cluster(socket),
+      else: not_found(socket)
+  end
+
+  defp load_cluster(socket) do
     id = socket.assigns.cluster.id
     findings = ClusterCheck.for_cluster(id)
     hosts = Map.new(Inventory.list_hosts(), &{&1.uuid, &1})

@@ -81,8 +81,7 @@ defmodule SvmmWeb.API.ClusterController do
     with :ok <- authorize(conn, :admin),
          {:ok, _cluster} <- visible_cluster(conn, id),
          {:ok, opts} <- vhostmd_option(params),
-         {:ok, _} <- maybe_rename(id, params),
-         {:ok, cluster} <- maybe_vhostmd(id, opts) do
+         {:ok, cluster} <- Inventory.update_cluster(id, changes(params, opts)) |> map_error() do
       json(conn, %{cluster: Serializer.cluster(cluster)})
     end
   end
@@ -90,11 +89,8 @@ defmodule SvmmWeb.API.ClusterController do
   def update(_conn, _params),
     do: {:error, {:invalid, %{name: "or require_vhostmd is required"}}}
 
-  defp maybe_rename(id, %{"name" => name}), do: Inventory.rename_cluster(id, name) |> map_error()
-  defp maybe_rename(id, _params), do: {:ok, Inventory.get_cluster(id)}
-
-  defp maybe_vhostmd(id, require_vhostmd: value), do: Inventory.set_cluster_vhostmd(id, value)
-  defp maybe_vhostmd(id, []), do: {:ok, Inventory.get_cluster(id)}
+  defp changes(params, opts),
+    do: Keyword.merge(opts, Enum.map(Map.take(params, ["name"]), fn {_, v} -> {:name, v} end))
 
   # `[]` when the request does not say, else `[require_vhostmd: boolean]`.
   defp vhostmd_option(%{"require_vhostmd" => value}) when is_boolean(value),
