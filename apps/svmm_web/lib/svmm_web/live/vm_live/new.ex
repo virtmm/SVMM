@@ -263,9 +263,10 @@ defmodule SvmmWeb.VmLive.New do
     end
   end
 
-  # The host the user picked must be one they see; "Automatic" stays inside their clusters.
+  # The host the user picked must be one they see; "Automatic" stays inside their clusters, and
+  # inside the cluster picked in the header.
   defp placement(socket, host) do
-    p = socket.assigns.principal
+    p = SvmmWeb.Scope.view_principal(socket.assigns.current_scope)
 
     cond do
       host != "" ->
@@ -375,7 +376,9 @@ defmodule SvmmWeb.VmLive.New do
   end
 
   defp load_hosts(socket) do
-    assign(socket, hosts: Inventory.list_hosts() |> SvmmWeb.Scope.hosts(socket.assigns.principal))
+    assign(socket,
+      hosts: Inventory.list_hosts() |> SvmmWeb.Scope.hosts(socket.assigns.current_scope)
+    )
   end
 
   # The hosts to choose from. A VM with the vhostmd channel (the SAP profile) can only go where
