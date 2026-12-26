@@ -142,7 +142,7 @@ defmodule SvmmWeb.NetworkLive.Index do
   defp verdict_text(:no), do: "It should not work"
 
   defp load(socket) do
-    principal = socket.assigns.principal
+    principal = SvmmWeb.Scope.view_principal(socket.assigns.current_scope)
     now = DateTime.utc_now()
 
     socket

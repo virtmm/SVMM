@@ -375,7 +375,7 @@ defmodule SvmmWeb.VmLive.New do
   end
 
   defp load_hosts(socket) do
-    hosts = Inventory.list_hosts() |> SvmmWeb.Scope.hosts(socket.assigns.principal)
+    hosts = Inventory.list_hosts() |> SvmmWeb.Scope.hosts(socket.assigns.current_scope)
 
     options =
       for h <- Enum.sort_by(hosts, &(&1.hostname || &1.uuid)) do
