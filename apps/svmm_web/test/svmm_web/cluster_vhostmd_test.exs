@@ -191,8 +191,8 @@ defmodule SvmmWeb.ClusterVhostmdTest do
       refute has_element?(view, "#cluster-vhostmd-toggle[data-confirm]")
 
       # Not under "value": a browser sends the button's own empty value there instead.
-      assert view |> element("#cluster-vhostmd-toggle") |> render() =~
-               ~s(phx-value-require="true")
+      assert has_element?(view, ~s(#cluster-vhostmd-toggle[phx-value-require="true"]))
+      refute has_element?(view, "#cluster-vhostmd-toggle[phx-value-value]")
 
       # A host without vhostmd stops it, and says which.
       view |> element("#cluster-vhostmd-toggle") |> render_click()
