@@ -57,6 +57,8 @@ defmodule Svmm.Umbrella.MixProject do
       # Required to run "mix format" on ~H/.heex files from the umbrella root
       {:phoenix_live_view, ">= 0.0.0"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      # Used by the review tooling in scripts/review (runs from the umbrella root)
+      {:jason, "~> 1.2"},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]
   end
@@ -75,14 +77,28 @@ defmodule Svmm.Umbrella.MixProject do
       # Dependencies of every app first (the apps cannot load without them), then the web assets.
       # `cmd mix setup` in every app failed on a fresh clone: three apps have no setup alias.
       setup: ["deps.get", "cmd --app svmm_web mix do assets.setup + assets.build"],
+      "review.boundaries": &review(&1, :boundaries),
+      "review.design": &review(&1, :design),
       precommit: [
         "compile --warnings-as-errors",
         "deps.unlock --unused",
         "format",
+        "review.boundaries",
+        "review.design --check",
         "credo",
         "dialyzer",
         "test"
       ]
     ]
+  end
+
+  # Loads the review tooling on demand; it is not compiled into the release.
+  defp review(args, command) do
+    Mix.Task.run("loadpaths")
+    for file <- ~w(boundary_generator design cli) do
+      Code.require_file("scripts/review/#{file}.ex", __DIR__)
+    end
+
+    apply(Svmm.Review.CLI, command, [args])
   end
 end

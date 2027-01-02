@@ -1,0 +1,346 @@
+{
+  "version": "1.0.0",
+  "repository": "virtmm/SVMM",
+  "updated_at": "2027-01-02T12:00:00Z",
+  "modules": [
+    {
+      "id": "agent-transport",
+      "name": "Agent transport and contracts",
+      "summary": "The core defines the behaviour and structs for talking to agents; gRPC is one adapter.",
+      "why": "The core must not depend on any transport, so a new transport lights up both directions and a crash in the adapter cannot restart EKV or the registry. Commands may be lost (at-most-once); liveness comes from last_seen, not an open stream.",
+      "components": [
+        "Svmm.Agents",
+        "Svmm.Agents.*",
+        "Svmm.Grpc",
+        "Svmm.Grpc.*",
+        "SvmmGrpc.Application",
+        "Svmm.AgentCompat"
+      ],
+      "status": "active",
+      "todo": [
+        "Slow jobs (volume copy up to 12 h) must not block start/stop/cancel on a host (P2)"
+      ],
+      "tags": [
+        "agents",
+        "grpc"
+      ]
+    },
+    {
+      "id": "agent-identity",
+      "name": "Agent identity and authentication",
+      "summary": "How an agent proves who it is to the server and how the server trusts it.",
+      "why": "Agents run on hosts we do not control. Decided 2027-01-02: no agent CA and no enrollment tool; the agent makes its own key and self-signed certificate, the server identifies it by public-key fingerprint and an administrator approves it.",
+      "components": [
+        "Svmm.Auth",
+        "Svmm.Auth.*",
+        "Svmm.HostClaims",
+        "Svmm.Adoption"
+      ],
+      "status": "active",
+      "todo": [
+        "Approval flow: pending state, approve/reject in UI, REST and svmmctl, AGENT_AUTH=approval|ca|both (P6)",
+        "Certificate renewal and expiry warnings"
+      ],
+      "tags": [
+        "security",
+        "grpc"
+      ]
+    },
+    {
+      "id": "scheduler",
+      "name": "Scheduler and placement",
+      "summary": "Every action goes through SvmmScheduler.submit; it decides the target agent.",
+      "why": "Callers must never pick an agent, so placement rules (live host, memory, libvirt working) live in one place. A test in svmm_web fails if it calls Agents.command itself.",
+      "components": [
+        "SvmmScheduler",
+        "SvmmScheduler.*",
+        "Svmm.VmActions",
+        "Svmm.PlacementMode"
+      ],
+      "status": "active",
+      "todo": [
+        "Maintenance flag for hosts: no new VM placed there (P8)",
+        "Workload reconciler and failover (after 1.1)"
+      ],
+      "tags": [
+        "placement"
+      ]
+    },
+    {
+      "id": "cluster-and-failover",
+      "name": "Cluster, replicas and failover",
+      "summary": "One active primary, passive replicas that keep a copy of the data; the operator moves the role.",
+      "why": "Failover is manual by design: only a quorum can tell a dead primary from an unreachable one, and SVMM has no quorum. Promotion is a restart with another role; the data is already on the replica.",
+      "components": [
+        "Svmm.Application",
+        "Svmm.Startup",
+        "Svmm.StaleStartup",
+        "Svmm.FloatingIp",
+        "Svmm.ClusterLink",
+        "Svmm.ClusterCheck",
+        "Svmm.ClusterCompat",
+        "Svmm.Server",
+        "Svmm.Config"
+      ],
+      "status": "active",
+      "todo": [
+        "Allowlist of replicas and approval in the UI (10.4 steps 2 and 4)",
+        "Fencing key apart from secret_key_base",
+        "Show how fresh a replica copy is",
+        "3-node primary cluster (10.2)"
+      ],
+      "tags": [
+        "cluster",
+        "security"
+      ]
+    },
+    {
+      "id": "fencing",
+      "name": "Fencing",
+      "summary": "Power control of hosts through their BMC (IPMI, Redfish).",
+      "why": "A host that may still run VMs must be confirmed off before its VMs start elsewhere. Passwords are stored encrypted, and a bad key must never crash the node or the host page.",
+      "components": [
+        "Svmm.Fencing",
+        "Svmm.Fencing.*"
+      ],
+      "status": "active",
+      "todo": [
+        "Try on a real BMC (never done)"
+      ],
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "topology-and-inventory",
+      "name": "Topology and inventory",
+      "summary": "Persistent topology (clusters, hosts) in EKV, and the runtime inventory reported by agents.",
+      "why": "Topology is durable and replicated; inventory is runtime state that agents resend, so it is not persisted.",
+      "components": [
+        "Svmm.Topology",
+        "Svmm.Topology.*",
+        "Svmm.Inventory",
+        "Svmm.Inventory.*",
+        "Svmm.ClusterResources",
+        "Svmm.Capabilities"
+      ],
+      "status": "active",
+      "todo": [],
+      "tags": [
+        "inventory"
+      ]
+    },
+    {
+      "id": "vm-lifecycle",
+      "name": "VM definition and devices",
+      "summary": "VM XML, settings, devices, pinning and huge pages, and the workload specs.",
+      "why": "The XML is the source of truth of a VM; the settings and devices are edited through parsed structures so that an unknown element is kept, not dropped.",
+      "components": [
+        "Svmm.Xml",
+        "Svmm.VmSettings",
+        "Svmm.VmDevices",
+        "Svmm.CpuSet",
+        "Svmm.HugePages",
+        "Svmm.Passthrough",
+        "Svmm.Vhostmd",
+        "Svmm.Workloads",
+        "Svmm.WorkloadSpecs",
+        "Svmm.Console"
+      ],
+      "status": "active",
+      "todo": [
+        "SAP profile in the create form and a real try on a SAP host (P3)"
+      ],
+      "tags": [
+        "vm"
+      ]
+    },
+    {
+      "id": "networks-and-storage",
+      "name": "Networks and storage",
+      "summary": "Visibility of networks, storage pools and NIC sources across hosts.",
+      "why": "A network or pool is shared only when hosts really see the same thing, so the visibility is computed, not declared.",
+      "components": [
+        "Svmm.NetworkVisibility",
+        "Svmm.StorageVisibility",
+        "Svmm.Storage",
+        "Svmm.NicSources"
+      ],
+      "status": "active",
+      "todo": [
+        "Recipes for every 1.0 setup and host bridges (P1)",
+        "VLAN and VXLAN cluster-wide networks (1.1)"
+      ],
+      "tags": [
+        "network",
+        "storage"
+      ]
+    },
+    {
+      "id": "web-ui",
+      "name": "Web UI and REST API",
+      "summary": "LiveView pages, the REST/JSON API and the session handling.",
+      "why": "Permissions are checked in one place (Permissions, UserAuth); sessions end when the password changes and after 24 hours.",
+      "components": [
+        "SvmmWeb",
+        "SvmmWeb.*"
+      ],
+      "status": "active",
+      "todo": [
+        "Health endpoint /healthz (P5)"
+      ],
+      "tags": [
+        "web"
+      ]
+    },
+    {
+      "id": "audit",
+      "name": "Audit trail",
+      "summary": "Records who did what, including the actor 'server' for bootstrap actions.",
+      "why": "Operators must be able to tell an administrator action from an automatic one; entries for unidentified requests are limited to a few per hour so the log cannot be flooded.",
+      "components": [
+        "Svmm.Audit"
+      ],
+      "status": "active",
+      "todo": [],
+      "tags": [
+        "security"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "D-001",
+      "title": "Failover is manual, by design",
+      "status": "accepted",
+      "date": "2026-12-17",
+      "context": "A customer runs one main server plus replicas. Automatic failover needs a quorum SVMM does not have.",
+      "decision": "Active/passive, always manual. The operator promotes a replica by restarting it with NODE_ROLE=primary.",
+      "consequences": "Replicas are cold standbys. The operator must make sure the old primary is down. The old primary comes back as a replica.",
+      "modules": [
+        "cluster-and-failover"
+      ]
+    },
+    {
+      "id": "D-002",
+      "title": "The core depends on no transport",
+      "status": "accepted",
+      "date": "2026-12-17",
+      "context": "Agents may be reached over gRPC now and other transports later.",
+      "decision": "apps/svmm owns the behaviour and canonical structs; adapters depend on the core, never the reverse. Fire-and-forget is acceptable.",
+      "consequences": "Commands can be lost on disconnect. A transport crash cannot restart EKV or the registry.",
+      "modules": [
+        "agent-transport"
+      ]
+    },
+    {
+      "id": "D-003",
+      "title": "Actions go through the scheduler",
+      "status": "accepted",
+      "date": "2027-01-02",
+      "context": "Callers picking an agent themselves duplicated placement rules.",
+      "decision": "UI, REST and CLI call SvmmScheduler.submit/2, which decides the agent and refuses work that cannot be placed.",
+      "consequences": "One place for placement; svmm_web has a test that fails if it calls Agents.command directly.",
+      "modules": [
+        "scheduler"
+      ]
+    },
+    {
+      "id": "D-004",
+      "title": "Agents are identified by key and approved by an administrator",
+      "status": "accepted",
+      "date": "2027-01-02",
+      "context": "A private agent CA and an enrollment tool were too much to run for a team of 3 to 10 hosts.",
+      "decision": "No agent CA. The agent makes its own key and self-signed certificate; the server lists unknown fingerprints as pending and an administrator approves them. The agent verifies the server with normal TLS.",
+      "consequences": "An expired agent certificate no longer disconnects a host, because the key is the identity. AGENT_AUTH=approval|ca|both keeps upgrades working.",
+      "modules": [
+        "agent-identity"
+      ],
+      "doc": "SVMM_ARCHITECTURE.md §21.17.1"
+    },
+    {
+      "id": "D-005",
+      "title": "Erlang distribution uses one port and mutual TLS",
+      "status": "accepted",
+      "date": "2026-12-29",
+      "context": "Replicas must join over an untrusted network, and epmd needs extra ports.",
+      "decision": "The release runs distribution on CLUSTER_PORT (9100) without epmd, with mutual TLS when the node has its certificate. The cluster CA is separate from the agents' CA.",
+      "consequences": "An agent key cannot join the cluster. The cookie is still the root credential; the allowlist of replicas is planned.",
+      "modules": [
+        "cluster-and-failover"
+      ]
+    },
+    {
+      "id": "D-006",
+      "title": "The first administrator comes from SVMM_ADMIN_PASSWORD once",
+      "status": "accepted",
+      "date": "2027-01-01",
+      "context": "The variable silently reset the password of an existing administrator.",
+      "decision": "It is used only to create the first administrator; later it is ignored with a warning. svmm-reset-password recovers a lost one and audits it as actor server.",
+      "consequences": "Changing the variable later has no effect.",
+      "modules": [
+        "agent-identity",
+        "audit"
+      ],
+      "pr": 75
+    },
+    {
+      "id": "D-007",
+      "title": "Upgrades are forward-only, restore is the only downgrade",
+      "status": "accepted",
+      "date": "2027-01-02",
+      "context": "Supporting downgrade of migrations doubles the work and hides data loss.",
+      "decision": "Additive changes by default; proto_version and a command table refuse an agent outside the supported skew (n, n-1, n-2).",
+      "consequences": "A downgrade needs a backup restore.",
+      "modules": [
+        "agent-transport"
+      ],
+      "doc": "SVMM_ARCHITECTURE.md §24"
+    }
+  ],
+  "constraints": [
+    {
+      "id": "C-001",
+      "kind": "invariant",
+      "between": [
+        "agent-transport",
+        "scheduler"
+      ],
+      "statement": "The core never waits on the network: with no adapter configured, commands return {:error, :no_transport}.",
+      "why": "A hung transport must not block the registry or the UI.",
+      "source": "SVMM_ARCHITECTURE.md §21.2"
+    },
+    {
+      "id": "C-002",
+      "kind": "assumption",
+      "between": [
+        "cluster-and-failover"
+      ],
+      "statement": "Any node with the Erlang cookie is trusted until the replica allowlist exists; the cookie gives code execution on the primary.",
+      "why": "The allowlist is planned (10.4) but not built; new code must not assume more.",
+      "source": "SVMM_ARCHITECTURE.md §10.4"
+    },
+    {
+      "id": "C-003",
+      "kind": "invariant",
+      "between": [
+        "cluster-and-failover",
+        "fencing"
+      ],
+      "statement": "A replica must stay promotable with the data it has: nothing a promoted primary needs may live only on the old primary.",
+      "why": "Promotion is a restart; there is no data movement.",
+      "source": "SVMM_ARCHITECTURE.md §10.4"
+    },
+    {
+      "id": "C-004",
+      "kind": "invariant",
+      "between": [
+        "web-ui",
+        "scheduler"
+      ],
+      "statement": "svmm_web never calls Agents.command directly.",
+      "why": "Placement rules must live in one place.",
+      "source": "apps/svmm_web/test"
+    }
+  ]
+}

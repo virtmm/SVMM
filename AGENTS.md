@@ -437,3 +437,19 @@ And **never** do this:
 <!-- phoenix:liveview-end -->
 
 <!-- usage-rules-end -->
+
+## Design context (`.review/`)
+
+`.review/boundaries.json` says what exists; `.review/design.json` says **why**: functional modules,
+decisions and constraints between modules. It is read by the Boundary Visualizer.
+
+- `mix review.boundaries` regenerates `boundaries.json` from `apps/*/lib`. Never edit it by hand. The
+  pre-commit hook (`git config core.hooksPath .githooks`) runs it and stages the file.
+- **Every pull request adds `.review/changes/<PR>.json`** and updates `.review/design.json` when it
+  changes a module, a decision or a constraint (add a new decision that `supersedes` the old one, never
+  rewrite history). Say *why*, not only what: for example why the agent authentication changed.
+- `mix review.design --check` must pass (it is part of `mix precommit`).
+- Change note format:
+
+      {"pr": 123, "title": "...", "summary": "...", "why": "...", "modules": ["agent-identity"],
+       "decisions": ["D-004"], "breaking": false, "date": "2027-01-02"}
