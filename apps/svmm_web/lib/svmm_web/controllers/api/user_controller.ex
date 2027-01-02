@@ -27,6 +27,7 @@ defmodule SvmmWeb.API.UserController do
 
     with :ok <- authorize(conn, :admin),
          :ok <- validate(roles, clusters),
+         :ok <- validate_password(password),
          nil <- Svmm.Auth.get_user(username) || nil,
          :ok <-
            EKVBackend.put_user(username, password, roles, clusters: Enum.uniq(clusters))
@@ -52,6 +53,7 @@ defmodule SvmmWeb.API.UserController do
 
     with :ok <- authorize(conn, :admin),
          :ok <- validate(params["roles"] || ["viewer"], params["clusters"] || []),
+         :ok <- validate_optional_password(params["password"]),
          {:ok, user} <-
            Svmm.Auth.update_user(username, %{
              roles: params["roles"],
@@ -99,6 +101,17 @@ defmodule SvmmWeb.API.UserController do
 
   defp invalid(:ok), do: :ok
   defp invalid({:error, _}), do: {:error, {:invalid, %{password: "and username can't be blank"}}}
+
+  defp validate_optional_password(nil), do: :ok
+  defp validate_optional_password(password), do: validate_password(password)
+
+  defp validate_password(password) do
+    if Svmm.Auth.valid_password?(password),
+      do: :ok,
+      else:
+        {:error,
+         {:invalid, %{password: "must be at least #{Svmm.Auth.min_password_length()} characters"}}}
+  end
 
   defp map_error({:error, :invalid}), do: {:error, :invalid_params}
   defp map_error(other), do: other

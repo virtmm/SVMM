@@ -71,6 +71,8 @@ defmodule SvmmWeb.UsersLiveTest do
 
     submit.(%{"username" => name, "password" => "short", "role" => "viewer"})
     assert has_element?(view, "#user-error", "at least 8")
+    submit.(%{"username" => name, "password" => "ééééééé", "role" => "viewer"})
+    assert has_element?(view, "#user-error", "at least 8")
     submit.(%{"username" => "a b", "password" => "longenough1", "role" => "viewer"})
     assert has_element?(view, "#user-error", "user name")
     refute Svmm.Auth.get_user(name)
@@ -88,6 +90,17 @@ defmodule SvmmWeb.UsersLiveTest do
     {:ok, view, _} = live(conn, ~p"/admin/users")
 
     view |> element("#{row(name)}-edit") |> render_click()
+
+    view
+    |> form("#{row(name)}-form", %{
+      "user" => %{"role" => "power_user", "password" => "ééééééé"}
+    })
+    |> render_submit()
+
+    assert has_element?(view, "#user-edit-error", "at least 8")
+    assert %{roles: ["viewer"]} = Svmm.Auth.get_user(name)
+    assert {:ok, _} = Svmm.Auth.authenticate(%{"username" => name, "password" => "password123"})
+    refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
 
     view
     |> form("#{row(name)}-form", %{
@@ -163,6 +176,8 @@ defmodule SvmmWeb.UsersLiveTest do
     change.("wrong", "brand-new-pass", "brand-new-pass")
     assert has_element?(view, "#password-error", "current password is wrong")
     change.("password123", "short", "short")
+    assert has_element?(view, "#password-error", "at least 8")
+    change.("password123", "ééééééé", "ééééééé")
     assert has_element?(view, "#password-error", "at least 8")
     change.("password123", "brand-new-pass", "different")
     assert has_element?(view, "#password-error", "differ")

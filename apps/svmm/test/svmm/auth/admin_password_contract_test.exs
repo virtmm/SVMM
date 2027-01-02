@@ -35,6 +35,13 @@ defmodule Svmm.Auth.AdminPasswordContractTest do
     assert {:ok, %{roles: ["admin"]}} = login("first-pass")
   end
 
+  test "the variable can still bootstrap with a short password" do
+    start("short")
+    assert {:ok, %{roles: ["admin"]}} = login("short")
+    start("short")
+    assert {:ok, %{roles: ["admin"]}} = login("short")
+  end
+
   test "a password changed later stays changed after a restart, and the log says what to do" do
     start("first-pass")
     {:ok, _} = EKVBackend.update_user("admin", %{password: "changed-pass"})

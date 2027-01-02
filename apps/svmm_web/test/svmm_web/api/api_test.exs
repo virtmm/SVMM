@@ -1524,6 +1524,50 @@ defmodule SvmmWeb.APITest do
       assert resp.status == 422
     end
 
+    test "user passwords require eight characters on creation and update", %{
+      conn: conn,
+      users: u
+    } do
+      admin = token(u, "admin")
+      name = "new#{System.unique_integer([:positive])}"
+      path = "/api/v1/users/#{name}"
+
+      on_exit(fn -> EKV.delete(:svmm_cluster, "auth/users/" <> name) end)
+
+      for password <- ["", "1234567", "ééééééé", 12_345_678, false, nil] do
+        response =
+          call(conn, :post, "/api/v1/users", admin, %{"username" => name, "password" => password})
+
+        assert %{"error" => %{"fields" => %{"password" => _}}} = json_response(response, 422)
+        assert Svmm.Auth.get_user(name) == nil
+      end
+
+      assert call(conn, :post, "/api/v1/users", admin, %{
+               "username" => name,
+               "password" => "12345678"
+             }).status == 201
+
+      SvmmWeb.Endpoint.subscribe(SvmmWeb.UserAuth.topic(name))
+
+      for password <- ["", "1234567", "ééééééé", 12_345_678, false] do
+        response =
+          call(conn, :patch, path, admin, %{"password" => password, "roles" => ["admin"]})
+
+        assert %{"error" => %{"fields" => %{"password" => _}}} = json_response(response, 422)
+        assert %{roles: ["viewer"]} = Svmm.Auth.get_user(name)
+        assert {:ok, _} = Svmm.Auth.authenticate(%{"username" => name, "password" => "12345678"})
+        refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
+      end
+
+      for attrs <- [%{"roles" => ["viewer"]}, %{"password" => nil}] do
+        assert call(conn, :patch, path, admin, attrs).status == 200
+        assert {:ok, _} = Svmm.Auth.authenticate(%{"username" => name, "password" => "12345678"})
+      end
+
+      assert call(conn, :patch, path, admin, %{"password" => "éééééééé"}).status == 200
+      assert {:ok, _} = Svmm.Auth.authenticate(%{"username" => name, "password" => "éééééééé"})
+    end
+
     test "users: create, conflict, delete (not yourself)", %{conn: conn, users: u} do
       admin = token(u, "admin")
       name = "new#{System.unique_integer([:positive])}"

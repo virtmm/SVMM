@@ -12,6 +12,17 @@ defmodule Svmm.Auth do
 
   @type user :: %{username: String.t(), roles: [String.t()], clusters: [String.t()]}
 
+  @min_password_length 8
+
+  @doc "Minimum length of a user password in characters."
+  def min_password_length, do: @min_password_length
+
+  @doc "Whether a password meets the user password length requirement."
+  def valid_password?(password) when is_binary(password),
+    do: String.valid?(password) and String.length(password) >= @min_password_length
+
+  def valid_password?(_password), do: false
+
   @callback authenticate(credentials :: map()) :: {:ok, user()} | {:error, :invalid_credentials}
   @callback get_user(username :: String.t()) :: user() | nil
   @callback session_key(username :: String.t()) :: String.t() | nil

@@ -13,8 +13,6 @@ defmodule SvmmWeb.UserLive.Index do
   alias Svmm.Auth.{Policy, Tokens}
   alias Svmm.Inventory
 
-  @min_password 8
-
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -140,8 +138,11 @@ defmodule SvmmWeb.UserLive.Index do
       else: {:error, "The user name needs 1-64 letters, digits, '.', '_', '-' or '@'."}
   end
 
-  defp check_password(pw) when is_binary(pw) and byte_size(pw) >= @min_password, do: :ok
-  defp check_password(_), do: {:error, "The password needs at least #{@min_password} characters."}
+  defp check_password(pw) do
+    if Svmm.Auth.valid_password?(pw),
+      do: :ok,
+      else: {:error, "The password needs at least #{Svmm.Auth.min_password_length()} characters."}
+  end
 
   # An admin cannot take their own admin role away: nobody might be left to undo it.
   defp not_losing_admin(socket, username, role) do

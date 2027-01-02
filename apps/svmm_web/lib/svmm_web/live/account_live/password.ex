@@ -5,8 +5,6 @@ defmodule SvmmWeb.AccountLive.Password do
   """
   use SvmmWeb, :live_view
 
-  @min_length 8
-
   @impl true
   def mount(_params, _session, socket) do
     {:ok, socket |> assign(page_title: "Password", error: nil) |> assign(form: blank_form())}
@@ -51,8 +49,8 @@ defmodule SvmmWeb.AccountLive.Password do
 
   defp check_new(%{"new" => new, "confirm" => confirm}) do
     cond do
-      String.length(new) < @min_length ->
-        {:error, "The new password needs at least #{@min_length} characters."}
+      not Svmm.Auth.valid_password?(new) ->
+        {:error, "The new password needs at least #{Svmm.Auth.min_password_length()} characters."}
 
       new != confirm ->
         {:error, "The new password and its confirmation differ."}
