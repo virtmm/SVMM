@@ -23,6 +23,7 @@ defmodule SvmmWeb.APITest do
   end
 
   setup do
+    :ets.delete_all_objects(Svmm.Audit)
     clean_inventory_on_exit()
     previous = Application.fetch_env(:svmm, :agent_transport)
     Application.put_env(:svmm, :agent_transport, StubTransport)
@@ -1541,7 +1542,15 @@ defmodule SvmmWeb.APITest do
              }).status == 422
 
       assert call(conn, :delete, "/api/v1/users/#{u["admin"]}", admin).status == 422
+      # Open pages of the user must not go on with what they had.
+      SvmmWeb.Endpoint.subscribe(SvmmWeb.UserAuth.topic(name))
+
+      assert call(conn, :patch, "/api/v1/users/#{name}", admin, %{"roles" => ["viewer"]}).status ==
+               200
+
+      assert_received %Phoenix.Socket.Broadcast{event: "disconnect"}
       assert call(conn, :delete, "/api/v1/users/#{name}", admin).status == 204
+      assert_received %Phoenix.Socket.Broadcast{event: "disconnect"}
       assert call(conn, :get, "/api/v1/users/#{name}", admin).status == 404
     end
 
@@ -1611,6 +1620,26 @@ defmodule SvmmWeb.APITest do
         ]
 
       assert Enum.all?(only, &(&1["outcome"] == "denied"))
+    end
+
+    test "requests without a token are counted together, whatever they ask for", %{conn: conn} do
+      before = length(Svmm.Audit.list(limit: 10_000))
+
+      for n <- 1..30 do
+        # All the addresses of one IPv6 network.
+        conn = %{conn | remote_ip: {0x2001, 0xDB8, 1, 2, 0, 0, 0, n}}
+
+        assert call(conn, :get, "/api/v1/vms/#{String.duplicate("x", 5000)}/#{n}", nil).status ==
+                 401
+
+        assert call(conn, :post, "/api/v1/users", "svmm_wrong#{n}", %{}).status == 401
+      end
+
+      # 60 requests: the first and the tenth.
+      assert [entry | _] = entries = Svmm.Audit.list(limit: 10_000)
+      assert length(entries) == before + 2
+      assert %{actor: nil, outcome: :denied, status: 401, detail: %{times: 10}} = entry
+      assert String.length(entry.target) <= 200
     end
 
     test "secrets never reach the trail", %{conn: conn, users: u} do
